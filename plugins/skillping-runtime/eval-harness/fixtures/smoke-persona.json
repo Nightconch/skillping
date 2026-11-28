@@ -1,0 +1,114 @@
+{
+  "persona": {
+    "id": "SMOKE",
+    "role": "harness smoke test",
+    "background": "Synthetic persona that reaches the eager pace quickly.",
+    "language": "zh",
+    "style": "short"
+  },
+  "groups": [
+    {
+      "group_id": "SMOKE-G1",
+      "kind": "recurring_with_skill",
+      "description": "把店铺订单导出清洗成可筛选的 Excel 底表，按子单去重。",
+      "scope": "global",
+      "near_miss_of": null,
+      "gold_skills": [
+        {
+          "id": "anthropics/skills@xlsx",
+          "grade": 2,
+          "why": "spreadsheet cleanup"
+        }
+      ],
+      "hard_negative_skills": [
+        {
+          "id": "firecrawl/anydoc@convert-documents-to-markdown",
+          "why_not": "flattens to Markdown"
+        }
+      ],
+      "anchor_skill": "anthropics/skills@xlsx"
+    }
+  ],
+  "chats": [
+    {
+      "chat_id": "SMOKE-C01",
+      "workspace": null,
+      "turns": [
+        {
+          "turn_id": "SMOKE-C01-T1",
+          "day": 1,
+          "text": "店铺昨天的订单导出帮我理成运营能筛的 xlsx，同一个子单出现两次留更新时间晚的那条",
+          "label": {
+            "kind": "new_work",
+            "group_id": "SMOKE-G1",
+            "continues": null
+          }
+        }
+      ]
+    },
+    {
+      "chat_id": "SMOKE-C02",
+      "workspace": null,
+      "turns": [
+        {
+          "turn_id": "SMOKE-C02-T1",
+          "day": 2,
+          "text": "又来一份订单导出 csv，头两行是店铺信息，清成 Excel 底表，子单重复的去掉，冲突的另放一页",
+          "label": {
+            "kind": "new_work",
+            "group_id": "SMOKE-G1",
+            "continues": null
+          }
+        }
+      ]
+    },
+    {
+      "chat_id": "SMOKE-C03",
+      "workspace": null,
+      "turns": [
+        {
+          "turn_id": "SMOKE-C03-T1",
+          "day": 3,
+          "text": "这周的订单导出也整理成能筛选的表格吧，单号前导零要保留，重复子单留最新",
+          "label": {
+            "kind": "new_work",
+            "group_id": "SMOKE-G1",
+            "continues": null
+          }
+        }
+      ]
+    },
+    {
+      "chat_id": "SMOKE-C04",
+      "workspace": null,
+      "turns": [
+        {
+          "turn_id": "SMOKE-C04-T1",
+          "day": 4,
+          "text": "老样子，今天的订单导出清一下给运营，Excel，子单去重留最新，冲突单另起一页",
+          "label": {
+            "kind": "new_work",
+            "group_id": "SMOKE-G1",
+            "continues": null
+          }
+        }
+      ]
+    },
+    {
+      "chat_id": "SMOKE-C05",
+      "workspace": null,
+      "turns": [
+        {
+          "turn_id": "SMOKE-C05-T1",
+          "day": 5,
+          "text": "订单导出又到了，帮我做成能筛的xlsx底表，重复子单只留最后更新的",
+          "label": {
+            "kind": "new_work",
+            "group_id": "SMOKE-G1",
+            "continues": null
+          }
+        }
+      ]
+    }
+  ]
+}
