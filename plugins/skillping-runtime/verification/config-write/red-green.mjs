@@ -36,6 +36,8 @@ for (const variant of ["clean-before", "without-retry", "clean-after"]) {
   await cp(path.join(runtime, "src"), path.join(directory, "src"), { recursive: true });
   await mkdir(path.join(directory, "scripts"));
   await cp(path.join(runtime, "scripts/check-architecture.mjs"), path.join(directory, "scripts/check-architecture.mjs"));
+  // check-architecture.mjs imports the release builder.
+  await cp(path.join(runtime, "scripts/build-release.mjs"), path.join(directory, "scripts/build-release.mjs"));
   await cp(path.join(runtime, "tsconfig.json"), path.join(directory, "tsconfig.json"));
   await writeFile(path.join(directory, "package.json"), '{"type":"module"}\n');
   await symlink(path.join(runtime, "node_modules"), path.join(directory, "node_modules"), "junction");
