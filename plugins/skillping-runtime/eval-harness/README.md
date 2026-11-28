@@ -1,0 +1,71 @@
+# SkillPing end-to-end evaluation harness
+
+Replays the labeled personas of the evaluation set through the real SkillPing Runtime and a real
+Codex main model, then scores intake, grouping, timing, recommendations and cost. It does not
+change SkillPing's behavior; a candidate method is scored by building it and running the same
+command.
+
+```sh
+npm run build
+node eval-harness/run.mjs --out <results dir>                       # all 12 personas, 1 run
+node eval-harness/run.mjs --out <dir> --personas P01,P06 --runs 3  # spread
+node eval-harness/run.mjs --out <dir> --score-only                 # rescore saved replays
+```
+
+Options: `--eval <dir>` (default `../skillping-eval`), `--concurrency K`,
+`--first-run K` (to add runs to an existing results dir), `--max-turns N`, `--pace` (scoring and
+Runtime pace, default `balanced`), `--sqwish` (needs `SKILLPING_SQWISH_API_KEY`),
+`--model`/`--effort` (default: the user's Codex config), `--persona-file` (one extra persona,
+e.g. `fixtures/smoke-persona.json`). `SKILLPING_EVAL_PROXY` sets the HTTP proxy Codex uses
+(default `http://127.0.0.1:7890`).
+
+Output: `run-<k>/<persona>.json` (scores plus per-turn outcomes), `overall.json` (all runs in the
+directory, plus run-to-run spread), `raw/run-<k>/<persona>/turns.jsonl` (every Codex event, tool
+call and result, Skills CLI call and final answer) and `database.json` (the Runtime's
+observations, Workflows and dispatches).
+
+## How a turn runs
+
+- One Runtime engine per persona runs inside the harness with a simulated clock (days in label
+  order, 12 minutes between turns of a day). `bridge.mjs` serves the shipped MCP server
+  (`createMcpServer`) to `proxy-mcp.mjs`, which Codex launches as the `skillping` server, so tool
+  names, schemas, descriptions and handlers are the shipped ones.
+- Codex runs `codex exec` per turn, resuming one session per chat. The plugin's own
+  `hooks.json` is installed in an isolated `CODEX_HOME`, so the real UserPromptSubmit
+  `stage_prompt` and Stop `claim_dispatch` Hooks fire with Codex's own session and turn ids.
+- Skill search uses `skills-cli.mjs` over the evaluation pool: `find` is keyword (BM25) search
+  over ids, pool queries, descriptions and bodies, top 10; `use` prints the body;
+  `leaderboard` prints the pool's top 50 by installs; `add` is refused. Shims make the pinned
+  `npx --package=skills@1.7.0 -- skills ...` command from the recommendation rules resolve to it.
+
+## Differences from real Codex use
+
+- The model is told (developer instructions) that this is an offline replay: it must not attempt
+  the user's task, must still do every SkillPing step, and answers with one stand-in line plus
+  any recommendation section. Chat history therefore holds stand-in answers, not real work, and
+  "finish the core work first" is immediate.
+- Shell commands run with full access: the Windows sandbox on this host rejects every command.
+  Web search is off and shell commands get a dead proxy, so there is no internet; the skills.sh
+  leaderboard page is replaced by `skills leaderboard`, which the developer instructions name.
+  Turns whose commands still reach for the web are listed in `web_access_attempts`.
+- The public `skills find` searches the whole directory by name and description; the stand-in
+  searches only the 225 pool Skills and also matches body text. `use` returns no supporting files.
+- `CODEX_HOME` is isolated: no personal AGENTS.md, other plugins, MCP servers or Skills; only
+  SkillPing's two Skills. Hook trust is bypassed by flag and SkillPing tools are auto-approved.
+- Time is simulated; the Runtime's own timers (staging expiry, 30-day window) run on that clock.
+
+## Scoring
+
+- Intake: `new_work` should be recorded; `continuation`, `retry`, `format_edit`, `chitchat`,
+  `control` and `sensitive` should not. `one_off` is reported separately.
+- Grouping: pairwise and B-cubed scores between Workflows and labeled groups over recorded
+  `new_work`/`one_off` turns (each `one_off` is its own group; unassigned turns are singletons),
+  plus an end-to-end variant where unrecorded turns are singletons.
+- Timing: the labeled turn where the pace threshold is first met (balanced: 5 occurrences in 3
+  chats) against the first turn that showed a recommendation for that group. A recommendation
+  belongs to the group holding most of its Workflow's turns.
+- Recommendation: anchor and gold (grade 1 or 2) Skills in the first shown top 3, hard negatives
+  ever shown, silence for `recurring_no_skill` groups, recommendations per 100 turns.
+- Cost: tokens and wall time per turn class (not staged, extract only, review, recommendation),
+  time split by stage from tool-call timestamps, and tool calls. Codex does not report model
+  requests per turn, so `estimated_model_requests` is tool calls plus one per turn.
