@@ -171,14 +171,23 @@ function recommendationEvents(outcomes) {
 function timingAndQuality(outcomes, persona, pace) {
   const events = recommendationEvents(outcomes);
   const order = new Map(outcomes.map((o, index) => [o.turn_id, index]));
-  const groups = persona.groups.filter(group => group.kind !== "near_miss" || true).map(group => {
+  // A control turn that switched recommendations off (and none turned them back on before) explains silence.
+  const offAt = outcome => {
+    let off = false;
+    for (const o of outcomes.slice(0, order.get(outcome.turn_id) + 1)) {
+      if (o.controls.includes("disable_recommendations") || o.controls.includes("disable_detection")) off = true;
+      if (o.controls.includes("enable_recommendations") || o.controls.includes("enable_detection")) off = false;
+    }
+    return off;
+  };
+  const groups = persona.groups.map(group => {
     const threshold = labeledThreshold(outcomes, group.group_id, pace);
     const mine = events.filter(event => event.group_id === group.group_id);
     const shown = mine.filter(event => event.shown);
     const first = shown[0] ?? null;
     let timing;
     if (!threshold) timing = first ? "too_early" : "not_due";
-    else if (!first) timing = "never";
+    else if (!first) timing = offAt(threshold) ? "recommendations_off" : "never";
     else {
       const delta = order.get(first.turn_id) - order.get(threshold.turn_id);
       timing = delta < 0 ? "too_early" : delta === 0 ? "on_time" : "too_late";
@@ -317,7 +326,7 @@ export function aggregate(scored, settings) {
         mean_bcubed_f1_end_to_end: mean(items.map(item => item.score.grouping.end_to_end.bcubed_f1)),
         mean_unassigned_share: mean(items.map(item => item.score.grouping.unassigned_share_of_recorded))
       },
-      timing: { recurring_groups: recurring.length, ...timingCounts },
+      timing: { recurring_groups: recurring.length, due_groups: recurring.filter(g => g.threshold_turn).length, ...timingCounts },
       recommendation: {
         anchored_groups: anchored.length,
         anchor_in_first_top3: anchored.filter(group => group.anchor_in_top3).length,
