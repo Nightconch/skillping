@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rmdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -8,6 +8,8 @@ const allowlist = {
   "skillping": [".codex-plugin/plugin.json", "LICENSE", "hooks/hooks.json", "skills/skillping/SKILL.md", "skills/skillping/agents/openai.yaml", "skills/skillping-help/SKILL.md", "skills/skillping-help/agents/openai.yaml"],
   "skillping-runtime": ["LICENSE","THIRD_PARTY_NOTICES.md","dist/mcp/server.bundle.js","mcp.json","package.json","plugin.json","third-party/find-skills/LICENSE","third-party/find-skills/SKILL.md","third-party/find-skills/SOURCE.md"]
 };
+// Files earlier releases owned and this one no longer ships; a rebuild removes them.
+const retiredFiles = ["skillping-runtime/prompts/extract-v6.md", "skillping-runtime/prompts/review-v3.md"];
 const marketplaceFile = ".agents/plugins/marketplace.json";
 const rootFiles = [marketplaceFile, "LICENSE", "README.md", "README.zh-CN.md", "install.ps1", "docs/assets/skillping-mark.svg", "docs/installation.md", "docs/workflow-matching.md"];
 const receiptName = ".skillping-release.json";
@@ -46,9 +48,11 @@ export async function buildRelease(outputRoot = path.join(workspace, "artifacts/
     const previousFiles = Object.keys(previous.entries).filter(name => !name.endsWith("/")).sort();
     const componentFiles = Object.entries(allowlist).flatMap(([name, files]) => files.map(file => `${name}/${file}`)).sort();
     const allowedFiles = [...rootFiles, ...componentFiles].sort();
-    const previousVersionFiles = allowedFiles.filter(file=>file!=="docs/workflow-matching.md");
-    if (JSON.stringify(previousFiles) !== JSON.stringify(allowedFiles) &&
-        JSON.stringify(previousFiles) !== JSON.stringify(previousVersionFiles)) throw unknown();
+    const previousVersions = [allowedFiles, allowedFiles.filter(file=>file!=="docs/workflow-matching.md"),
+      [...allowedFiles, ...retiredFiles].sort(), [...allowedFiles.filter(file=>file!=="docs/workflow-matching.md"), ...retiredFiles].sort()];
+    if (!previousVersions.some(files => JSON.stringify(previousFiles) === JSON.stringify(files))) throw unknown();
+    for (const file of retiredFiles) if (previousFiles.includes(file)) await unlink(path.join(outputRoot, file));
+    for (const directory of new Set(retiredFiles.map(file => path.dirname(file)))) await rmdir(path.join(outputRoot, directory)).catch(() => {});
   }
   const copies = [];
   for (const [name, files] of [["", rootFiles], ...Object.entries(allowlist)]) for (const file of files) {

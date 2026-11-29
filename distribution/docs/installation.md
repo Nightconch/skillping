@@ -60,7 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 <a id="decision-model"></a>
 ## 配置 Sqwish 决策模型
 
-不配置 Key 也能正常使用，由 Codex 完成判断。配置 Sqwish `kettei-fat` 后，轻量模型接手前置工作判断和工作流匹配，减少 Codex 的判断开销。调用费用和耗时见 [README 实测](../README.zh-CN.md)。启用后，前置判断发送当前请求正文，匹配发送提取后的工作、能力描述和候选工作流信息。Sqwish 单独计费。
+不配置 Key 也能正常使用，由 Codex 完成判断。配置 Sqwish `kettei-fat` 后，轻量模型接手"这条请求有没有可复用工作"的前置判断，没有可复用工作的请求就跳过记录。调用费用和耗时见 [README 实测](../README.zh-CN.md)。启用后，前置判断发送当前请求正文。Sqwish 单独计费。
 
 到 [Sqwish 控制台](https://console.sqwish.ai/)注册或登录，开通 API 访问后创建 API Key。
 
@@ -91,9 +91,7 @@ Join-Path $skillpingRuntime.transport.env.PLUGIN_DATA 'config.json'
   "model": "kettei-fat",
   "api_key": "",
   "precheck_timeout_ms": 5000,
-  "match_timeout_ms": 5000,
-  "existence": { "threshold": 0.5 },
-  "matching": { "threshold": 0.5 }
+  "existence": { "threshold": 0.5 }
 }
 ~~~
 
@@ -101,7 +99,7 @@ Join-Path $skillpingRuntime.transport.env.PLUGIN_DATA 'config.json'
 
 Key 缺失、超时或响应无效时，SkillPing 使用 Codex。要停用 Sqwish，将 `enabled` 改为 `false`。不配置 Sqwish 时，SkillPing 默认使用 Codex。
 
-实时匹配会扫描全部合格 Workflow，每批最多五项，最终最多归属一个。`match_timeout_ms` 是整轮 Sqwish 扫描的总时限；失败批次会转为完整的 Codex 分批复核。正命中的最高与次高候选还可能需要证据终审。具体预算和验证限制见 [实时分批匹配](workflow-matching.md)。
+Sqwish 只做请求前的"有没有可复用工作"判断。记录和每天的重新分组由 Codex 完成，见 [工作记录与每日归类](workflow-matching.md)。旧版本留下的 `match_timeout_ms` 和 `matching` 设置会被忽略。
 
 Key 以明文保存在本机 Runtime 配置中。状态和帮助不会显示 Key，清空记录会保留模型连接设置及 API Key。
 
@@ -153,7 +151,7 @@ If `CODEX_HOME` is set, use it instead of `%USERPROFILE%\.codex`. The Runtime ke
 <a id="decision-model-en"></a>
 ### Configure Sqwish
 
-SkillPing works without a Key, using Codex for decisions. Connecting Sqwish `kettei-fat` moves the initial work check and workflow matching to a fast, low-cost model, reducing the decision work sent to Codex. See the [measured results](../README.md). The initial check sends your current request text. Matching sends extracted work, capability descriptions, and candidate workflow information. Sqwish usage is billed separately.
+SkillPing works without a Key, using Codex for decisions. Connecting Sqwish `kettei-fat` moves the initial check, whether a request contains reusable work, to a fast, low-cost model. See the [measured results](../README.md). The check sends your current request text. Sqwish usage is billed separately.
 
 You can enter the Key during PowerShell installation, or configure it manually:
 
@@ -164,11 +162,11 @@ You can enter the Key during PowerShell installation, or configure it manually:
 
 All model settings and the Key live in the same private `config.json`. No separate Key file or path setting is required.
 
-The example enables external requests with two `0.5` thresholds and `5000 ms` timeouts. The Key is stored locally as plaintext. Status and help do not expose it. Clearing records retains model connection settings, including the API key.
+The example enables external requests with a `0.5` threshold and a `5000 ms` timeout. The Key is stored locally as plaintext. Status and help do not expose it. Clearing records retains model connection settings, including the API key.
 
 Missing credentials, timeouts, or invalid replies use Codex. To disable Sqwish, set `enabled` to `false`. Without Sqwish configuration, SkillPing uses Codex by default.
 
-Realtime matching scans every eligible Workflow in batches of at most five and assigns at most one. `match_timeout_ms` bounds the entire Sqwish scan. An incomplete scan restarts full Codex review; positive results can require evidence review. See [matching behavior and limits](workflow-matching.md).
+Recording and the daily regrouping use Codex; see [how recording and grouping work](workflow-matching.md). `match_timeout_ms` and `matching` settings left by earlier versions are ignored.
 
 ### Update and uninstall
 

@@ -16,8 +16,8 @@
     & codex plugin add skillping@skillping
     if ($LASTEXITCODE -ne 0) { throw 'SkillPing installation failed: PLUGIN_ADD_FAILED.' }
 
-    Write-Host 'Optional: Sqwish kettei-fat makes initial decisions and workflow matching fast and inexpensive.'
-    Write-Host 'It sends request/workflow information to Sqwish, billed separately. Without a Key, Codex handles these decisions.'
+    Write-Host 'Optional: Sqwish kettei-fat makes the initial reusable-work check fast and inexpensive.'
+    Write-Host 'It sends request text to Sqwish, billed separately. Without a Key, Codex handles this check.'
     Write-Host 'Get a Key at https://console.sqwish.ai/ . Press Enter to skip and keep existing settings.'
     $secureKey = Read-Host -Prompt 'Sqwish API Key (hidden)' -AsSecureString
     $keyPointer = [IntPtr]::Zero
