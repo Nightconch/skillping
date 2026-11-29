@@ -382,3 +382,78 @@ export function skillUse({ pool, poolDir }) {
     skillOf: key => uses.get(key)?.skill_id ?? null
   };
 }
+
+/**
+ * The shipped method (src/grouping.ts from dist): daily from-scratch regroup of the 30-day window
+ * with the record cap, older records keeping their group and showing as cards, ids carried over by
+ * overlap, plus the in-turn check for groups one record short. `cap: Infinity` regroups everything.
+ */
+export function shippedRegroup({ grouping, cap = grouping.REGROUP_RECORD_CAP }) {
+  let groups = new Map(); // id -> { id, name, definition, members: record ids (strings) }
+  let next = 1;
+  let pending = false;
+  const numeric = id => Number(String(id).slice(1));
+  const summaryOf = record => ({ goal: record.summary, method: "", output: "", conditions: "" });
+  const keyOf = id => { for (const group of groups.values()) if (group.members.includes(id)) return group.id; return null; };
+  const card = (group, ctx) => {
+    const members = group.members.map(id => ctx.records.get(id)).filter(Boolean);
+    return { id: numeric(group.id), name: group.name, definition: group.definition, size: members.length,
+      examples: grouping.cardExamples(members).map(summaryOf) };
+  };
+  return {
+    name: `s3-shipped-cap${cap === Infinity ? "none" : cap}`,
+    async onRecord(record, ctx) {
+      pending = true;
+      const near = [...groups.values()].filter(group => !ctx.isShown(group.id) &&
+        meetsThreshold([...group.members, record.id].map(id => ctx.records.get(id)), record.day))
+        .sort((a, b) => b.members.length - a.members.length || numeric(a.id) - numeric(b.id)).slice(0, grouping.NEAR_CHECK_GROUP_CAP);
+      if (!near.length) return;
+      const prompt = [
+        `Work you just recorded: ${grouping.summaryText(summaryOf(record))}`,
+        grouping.nearCheckText(near.map(group => card(group, ctx))),
+        "Answer JSON: {\"belongs_to\": group number or null}"
+      ].join("\n\n");
+      const ids = new Set(near.map(group => numeric(group.id)));
+      const { value } = await ctx.call("near_threshold_check", "turn", prompt,
+        v => v.belongs_to === null || ids.has(v.belongs_to) ? null : `belongs_to must be null or one of ${[...ids].join(", ")}`);
+      if (value.belongs_to !== null) {
+        for (const group of groups.values()) group.members = group.members.filter(id => id !== record.id);
+        groups.get(`G${value.belongs_to}`).members.push(record.id);
+      }
+    },
+    async endOfDay(day, ctx) {
+      if (!pending) return;
+      pending = false;
+      const window = [...ctx.records.values()].filter(record => record.day > day - PACE.window_days).sort((a, b) => a.order - b.order);
+      const records = window.map(record => ({ id: numeric(record.id), day: `day ${record.day}`, chat: record.chat_id,
+        summary: summaryOf(record), workflowId: keyOf(record.id) === null ? null : numeric(keyOf(record.id)) }));
+      const cards = new Map([...groups.values()].map(group => [numeric(group.id), card(group, ctx)]));
+      const input = grouping.selectRegroupInput(records, cards, cap);
+      const inputIds = new Set(input.records.map(record => record.id));
+      const prompt = grouping.regroupPrompt(input, PACE.window_days);
+      const { value } = await ctx.call("daily_regroup", "periodic", prompt, v => Array.isArray(v?.groups) ? null : "groups list required",
+        undefined, { window_records: window.length, regrouped_records: input.records.length, cards: input.cards.length });
+      const fresh = grouping.sanitizeRegroup(value, inputIds, input.cards.map(c => c.id));
+      const membership = new Map();
+      for (const record of input.records) if (record.workflowId !== null) membership.set(record.workflowId, [...membership.get(record.workflowId) ?? [], record.id]);
+      const ids = grouping.carryOverIds(membership, fresh);
+      const updated = new Map();
+      // Records outside this regroup keep their group.
+      for (const group of groups.values()) {
+        const kept = group.members.filter(id => !inputIds.has(numeric(id)));
+        if (kept.length) updated.set(group.id, { ...group, members: kept });
+      }
+      fresh.forEach((group, index) => {
+        const id = ids[index] !== null ? `G${ids[index]}` : `G${Math.max(next, ...[...groups.keys()].map(numeric).map(n => n + 1))}`;
+        next = Math.max(next, numeric(id) + 1);
+        const target = updated.get(id) ?? { id, members: [] };
+        Object.assign(target, { name: group.name, definition: group.definition });
+        target.members.push(...group.members.map(member => `R${member}`));
+        updated.set(id, target);
+      });
+      groups = updated;
+    },
+    groups: () => new Map([...groups.values()].filter(g => g.members.length).map(g => [g.id, [...g.members]])),
+    keysOf: id => [keyOf(id)].filter(Boolean)
+  };
+}

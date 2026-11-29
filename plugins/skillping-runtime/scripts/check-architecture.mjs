@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openConfigStore } from "../dist/config.js";
-import { historyExtractSchema, observeTurnSchema } from "../dist/domain.js";
+import { recordTurnSchema } from "../dist/domain.js";
 import { buildRelease } from "./build-release.mjs";
 
 const execute = promisify(execFile);
@@ -266,25 +266,17 @@ test("import progress uses the same atomic replacement recovery", { skip: proces
   assert.deepEqual((await fs.readdir(root)).filter(name => name.endsWith(".tmp")), []);
 });
 
-test("the live observation contract accepts current versions and rejects retired transports", () => {
+test("the recording contract accepts the three kinds and the check answer and rejects retired transports", () => {
   const ids = { session_id: "fixture-task", turn_id: "fixture-turn" };
-  assert.equal(observeTurnSchema.safeParse({ ...ids, phase: "extract", schema_version: 6, disposition: "skip", items: [] }).success, true);
-  assert.equal(observeTurnSchema.safeParse({ ...ids, phase: "review", schema_version: 3, decisions: [] }).success, true);
-  for (const schema_version of [2, 3, 4, 5]) {
-    const disposition = schema_version === 5 ? "skip" : "analyze";
-    assert.equal(observeTurnSchema.safeParse({ ...ids, phase: "extract", schema_version, disposition, items: [] }).success, false,
-      "retired extract version " + schema_version);
-  }
-  assert.equal(observeTurnSchema.safeParse({ ...ids, phase: "review", schema_version: 2, review_reason: "match", verdict: "uncertain" }).success, false);
-  assert.equal(observeTurnSchema.safeParse({ ...ids, phase: "extract", schema_version: 6, disposition: "analyze", items: [] }).success, false);
-});
-
-test("history keeps relation-aware observations and non-binary dispositions", () => {
-  const item = { relation: "continue", core_goal: "Summarize experimental evidence",
-    input_roles: ["Research observations"], output: "Evidence summary", essential_steps: ["Compare evidence"],
-    variables: [], scope_hint: "global", confidence: "high" };
-  assert.equal(historyExtractSchema.safeParse({ disposition: "analyze", items: [item] }).success, true);
-  assert.equal(historyExtractSchema.safeParse({ disposition: "control", items: [] }).success, true);
-  assert.equal(historyExtractSchema.safeParse({ disposition: "control", items: [item] }).success, false);
+  const summary = { goal: "Summarize experimental evidence", method: "Compare results across runs", output: "Evidence summary", conditions: "" };
+  assert.equal(recordTurnSchema.safeParse({ ...ids, kind: "record", summary }).success, true);
+  for (const kind of ["follow_up", "skip"]) assert.equal(recordTurnSchema.safeParse({ ...ids, kind }).success, true);
+  for (const belongs_to of [3, null]) assert.equal(recordTurnSchema.safeParse({ ...ids, belongs_to }).success, true);
+  assert.equal(recordTurnSchema.safeParse({ ...ids, kind: "record" }).success, false, "record needs a summary");
+  assert.equal(recordTurnSchema.safeParse({ ...ids, kind: "record", summary: { ...summary, goal: "" } }).success, false);
+  assert.equal(recordTurnSchema.safeParse({ ...ids, belongs_to: 0 }).success, false);
+  assert.equal(recordTurnSchema.safeParse({ ...ids, phase: "extract", schema_version: 6, disposition: "skip", items: [] }).success, false,
+    "the retired extract transport");
+  assert.equal(recordTurnSchema.safeParse({ ...ids, phase: "review", schema_version: 3, decisions: [] }).success, false, "the retired review transport");
 });
 
