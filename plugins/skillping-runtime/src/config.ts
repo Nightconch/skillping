@@ -18,7 +18,7 @@ const WARNING_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const CLEAR_RETRY_DELAY_MS = 25;
 const CLEAR_RETRY_TIMEOUT_MS = 15_000;
 
-const componentSchema = z.enum(["config", "storage", "key", "mcp", "history"]);
+const componentSchema = z.enum(["config", "storage", "key", "mcp", "history", "grouping"]);
 const codeSchema = z.enum([
   "CONFIG_INVALID",
   "CONFIG_WRITE_FAILED",
@@ -29,6 +29,7 @@ const codeSchema = z.enum([
   "KEY_TIMEOUT",
   "MCP_ERROR",
   "HISTORY_ERROR",
+  "GROUPING_ERROR",
   "PAYLOAD_ESTIMATE_AGGREGATION_FAILED"
 ]);
 const healthSchema = z.object({
@@ -49,10 +50,11 @@ const decisionModelConfigSchema = z.strictObject({
   model: z.literal("kettei-fat").default("kettei-fat"),
   api_key: z.string().trim().default(""),
   precheck_timeout_ms: z.number().int().min(1).max(5000).default(5000),
-  match_timeout_ms: z.number().int().min(1).max(10_000).default(5000),
   existence: decisionThresholdSchema.nullable().default(null),
-  matching: decisionThresholdSchema.nullable().default(null)
-});
+  // Workflow matching moved to the daily regroup; files written by earlier versions still carry these.
+  match_timeout_ms: z.unknown().optional(),
+  matching: z.unknown().optional()
+}).transform(({ match_timeout_ms: _timeout, matching: _matching, ...value }) => value);
 export type DecisionModelConfig = z.infer<typeof decisionModelConfigSchema>;
 const configSchema = z.object({
   schema_version: z.literal(1),
@@ -487,8 +489,7 @@ export async function configureDecisionModel(dataDir: string, apiKey: string): P
       enabled: true,
       allow_external: true,
       api_key: key,
-      existence: current.decision_model.existence ?? { threshold: 0.5 },
-      matching: current.decision_model.matching ?? { threshold: 0.5 }
+      existence: current.decision_model.existence ?? { threshold: 0.5 }
     }
   }));
 }

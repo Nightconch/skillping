@@ -13,8 +13,6 @@
     "plugin.json",
     "mcp.json",
     "dist/mcp/server.bundle.js",
-    "prompts/extract-v6.md",
-    "prompts/review-v3.md",
     "third-party/find-skills/LICENSE",
     "third-party/find-skills/SKILL.md",
     "third-party/find-skills/SOURCE.md"

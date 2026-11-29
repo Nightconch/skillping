@@ -1,25 +1,18 @@
-import { access, readFile, realpath } from "node:fs/promises";
+import { access, realpath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { openConfigStore, RECOMMENDATION_PACES, RECOMMENDATION_WINDOW_DAYS, recommendationPaceSchema,
   type ScoutConfig, type DiagnosticCode, type DiagnosticComponent, type HealthWarning } from "./config.js";
 import { importCodexHistory } from "./history-import.js";
-import { hasPromptExcerpt, isExternalContentSafe } from "./privacy.js";
-import { decideQuestions, DECISION_MAX_BODY_BYTES, DECISION_MAX_QUESTIONS, type DecisionOutput } from "./decisions.js";
+import { hasPrivateDetail, hasPromptExcerpt, isExternalContentSafe } from "./privacy.js";
+import { decideQuestions, type DecisionOutput } from "./decisions.js";
 import { RECOMMENDATION_RULES } from "./model-guidance.js";
-import { emptyPayloadEstimates, measurePayloadText } from "./payload-metrics.js";
-import {
-  openStorage,
-  StorageError,
-  type PayloadMeasurement,
-  type Storage,
-  type ObservationRecord,
-  type DecisionMatchOutcome,
-} from "./storage.js";
+import { runCodexWorker } from "./codex-worker.js";
+import { REGROUP_OUTPUT_SCHEMA, nearCheckText, regroupPrompt, sanitizeRegroup } from "./grouping.js";
+import { localDay, openStorage, StorageError, type Storage } from "./storage.js";
 import {
   controlSchema,
-  observeTurnSchema,
-  reviewEvidenceInputSchema,
+  recordTurnSchema,
   finishRecommendationSchema,
   type FinishRecommendationInput,
   type FinishRecommendationResult,
@@ -27,12 +20,7 @@ import {
   type ControlInput,
   type ControlResult,
   type EngineDeps,
-  type ObserveTurnInput,
-  type ObserveTurnResult,
-  type PayloadMeasurementInput,
-  type ReviewEvidenceResult,
-  type ReviewRequiredResult,
-  type BudgetExceededResult,
+  type RecordTurnResult,
   type ScoutEngine,
   type ScoutStatus,
   type StagePromptInput,
@@ -44,13 +32,19 @@ const STAGING_TTL_MS = 10 * 60 * 1000;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const HOOK_RETURN_RESERVE_MS = 300;
 const HOOK_TIMEOUT_MS = 6000;
-const MATCH_SCAN_MAX_BODY_BYTES = 16 * DECISION_MAX_BODY_BYTES;
-const REUSABLE_WORK_CRITERIA = "Does the current user request define work with reusable inputs, a result, and a transferable method or decision rules after incidental values are replaced? Simple tasks and existing workflows are eligible. Exclude SkillPing or Hook controls and reviews, explicit opt-outs, private or unsafe content, ordinary questions without a reusable method, and continuation, retry, formatting or requirement changes to the same work. Judge only the current user request; never infer work from assistant plans or execution outcomes.";
-const decisionDescription = ({ core_goal, input_roles, output, essential_steps }: ObservationRecord["observations"][number]["fingerprint"]) =>
-  ({ core_goal, input_roles, output, essential_steps });
+const MAX_CORRECTIONS = 2;
+const REUSABLE_WORK_CRITERIA = "Does the current user request define work with reusable inputs, a result, and a transferable method or decision rules after incidental values are replaced? Simple tasks and existing workflows are eligible, and so is work that involves people, such as screening résumés. Exclude SkillPing or Hook controls, explicit opt-outs, requests carrying credentials or secrets, unsafe content, ordinary questions without a reusable method, and continuation, retry, formatting or requirement changes to the same work. Judge only the current user request; never infer work from assistant plans or execution outcomes.";
 const completeDecision = (output: DecisionOutput) =>
   output.actualModel === "kettei-fat" &&
   output.answers.every(answer => answer.status === "judged");
+const recordInstructions = (ids: string) => [
+  `SkillPing: after you have finished the user's request, call record_turn once with ${ids} and kind:`,
+  `- "record": new independent work, including short requests understood from this chat ("same as last time"), with summary {goal, method, output, conditions} in short general English, without names, private details, paths or quotes. Work that involves people, such as screening résumés, is still work.`,
+  `- "follow_up": more detail, a fix, a retry or a format change to work already requested in this chat.`,
+  `- "skip": chit-chat, a question without a reusable method, a SkillPing control, or a request carrying credentials or secrets.`,
+  `Answer a check_required result the same way, follow recommendation_instructions when present, and otherwise say nothing about SkillPing.`
+].join("\n");
+
 type DataOperations = {
   generation: number;
   clearing: boolean;
@@ -59,35 +53,34 @@ type DataOperations = {
   owners: Set<{ invalidate(): void; release(): Promise<void>; close(): Promise<void> }>;
   closing?: Promise<void>;
   history?: Promise<void>;
+  regroup?: Promise<void>;
 };
 // Process-local coordination shares the configured data directory; idle handles are released for other processes.
 const dataOperations = new Map<string, DataOperations>();
-const payloadMeasurementRecorders = new WeakMap<ScoutEngine, (input: PayloadMeasurementInput) => Promise<void>>();
 const idleStorageReleasers = new WeakMap<ScoutEngine, () => Promise<void>>();
+const backgroundWaiters = new WeakMap<ScoutEngine, () => Promise<void>>();
 const dataOperationCancelled = new Error("DATA_OPERATION_CANCELLED");
-
-export async function recordPayloadMeasurement(engine: ScoutEngine, input: PayloadMeasurementInput) {
-  await payloadMeasurementRecorders.get(engine)?.(input);
-}
 
 export async function releaseIdleStorage(engine: ScoutEngine) {
   await idleStorageReleasers.get(engine)?.().catch(() => undefined);
 }
 
-type ObservationPhase = "extract" | "review";
-type StagedPhase = ObservationPhase | "processing";
+/** Resolves once the engine's background regroup and history import, if any, have settled. */
+export async function waitForBackgroundWork(engine: ScoutEngine) {
+  await backgroundWaiters.get(engine)?.();
+}
+
 type StagedPrompt = {
   prompt: string;
   cwd: string;
   model: string;
   occurredAt: number;
-  nextPhase: StagedPhase;
-  invalidPhase?: ObservationPhase;
-  reviewSetId?: string;
-  judgmentCount: number;
+  phase: "record" | "check" | "processing";
+  corrections: number;
+  recordId?: number;
+  checkGroups?: number[];
   cleanupTimer: ReturnType<typeof setTimeout>;
   decisionController: AbortController;
-  matchingConfig?: { generation: number; decisionRevision: number; settings: string; recommendationEnabled: boolean };
   existenceDecision?: { signature: string; result: Promise<boolean | undefined> };
 };
 type TurnReceipt = { cwd: string; canDispatch: boolean; consumed: boolean; expiresAt: number };
@@ -163,25 +156,17 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     const config = await latestConfig();
     return config?.detection_enabled === true && config.recommendation_enabled === true && config.clear_pending !== true && !operations.blocked;
   };
-  const extractContext = await readFile(path.join(deps.pluginRoot, "prompts", "extract-v6.md"), "utf8")
-    .then((value) => value.trim(), () => null);
   const staged = new Map<string, StagedPrompt>();
   const turnReceipts = new Map<string, TurnReceipt>();
   const skippedTurns = new Map<string, number>();
-  const pendingMeasurements = new Map<string, PayloadMeasurement[]>();
-  const detachedMeasurements = new Set<string>();
   let storage: Storage | undefined;
   let storageOpening: Promise<Storage> | undefined;
   let dataGeneration = configStore.readConfig().data_generation;
 
   const controlsFromConfig = (config: ScoutConfig | undefined, key: string, current: StagedPrompt) => {
-    const matching = current.matchingConfig;
-    const matchingEligible = !matching || config !== undefined && config.data_generation === matching.generation &&
-      config.decision_revision === matching.decisionRevision && JSON.stringify(config.decision_model) === matching.settings &&
-      config.recommendation_enabled === matching.recommendationEnabled;
     const eligible = config?.detection_enabled === true && config.clear_pending !== true &&
       config.data_generation === dataGeneration && !operations.blocked && staged.get(key) === current && !skippedTurns.has(key) &&
-      matchingEligible && !current.decisionController.signal.aborted && deps.now() - current.occurredAt < STAGING_TTL_MS;
+      !current.decisionController.signal.aborted && deps.now() - current.occurredAt < STAGING_TTL_MS;
     return { detectionEnabled: eligible, recommendationEnabled: eligible && config?.recommendation_enabled === true };
   };
   const turnControls = async (key: string, current: StagedPrompt) => controlsFromConfig(await latestConfig(),key,current);
@@ -277,23 +262,12 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     }
   };
 
-  const clearMeasurementState = (key: string) => {
-    pendingMeasurements.delete(key);
-    detachedMeasurements.delete(key);
-  };
-
-  const discard = (key: string, clearMeasurements = true) => {
+  const discard = (key: string) => {
     const current = staged.get(key);
     if (!current) return;
     clearTimeout(current.cleanupTimer);
     current.decisionController.abort();
     staged.delete(key);
-    if (clearMeasurements) clearMeasurementState(key);
-  };
-
-  const discardRejectedTurn = (key: string) => {
-    discard(key);
-    detachedMeasurements.add(key);
   };
 
   const rememberTurn = (key: string, current: StagedPrompt, canDispatch: boolean) => {
@@ -305,16 +279,6 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       consumed: false,
       expiresAt: deps.now() + STAGING_TTL_MS,
     });
-  };
-
-  const discardPendingReview = async (current: StagedPrompt, sessionId: string, turnId: string) => {
-    if (current.nextPhase !== "review") return;
-    try {
-      await (await getStorage()).discardReview(sessionId, turnId);
-      await recordSuccess("storage");
-    } catch (error) {
-      await recordFailure(error);
-    }
   };
 
   const discardExpired = () => {
@@ -332,20 +296,13 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
 
   const status = async (): Promise<ScoutStatus> => {
     const statusGeneration = dataGeneration;
-    let counts = { episodes: 0, forming: 0, confirmed: 0, pending: 0, blocked: 0, cooldown: 0, suppressed: 0, invalidated: 0 };
-    let payloadEstimates = emptyPayloadEstimates();
+    let counts = { records: 0, groups: 0, pending: 0, blocked: 0, cooldown: 0, suppressed: 0, invalidated: 0 };
     const databaseExists = storage !== undefined || await access(path.join(deps.dataDir, "scout.sqlite")).then(() => true, () => false);
     if (databaseExists && !operations.blocked) {
       try {
         const store = await getStorage();
         counts = await store.getStatusCounts();
         await recordSuccess("storage", statusGeneration);
-        try {
-          payloadEstimates = await store.getPayloadEstimates30d();
-          await recordSuccess("storage", statusGeneration);
-        } catch {
-          await recordHealthFailure("storage", "PAYLOAD_ESTIMATE_AGGREGATION_FAILED", statusGeneration);
-        }
       } catch (error) {
         await recordFailure(error, statusGeneration);
       }
@@ -369,8 +326,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       recommendation_pace: config.recommendation_pace,
       health: { state: config.health.state, codes: [...new Set(Object.values(config.health.codes))].sort() },
       import_state: importState,
-      counts,
-      payload_estimates_30d: payloadEstimates
+      counts
     };
   };
 
@@ -502,8 +458,9 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
             async record(value) {
               try {
                 await withDataGeneration(importGeneration, async () => {
+                  if (hasPromptExcerpt(value.summary, value.prompt) || hasPrivateDetail(value.summary)) return;
                   const store = await openStorageInsideGate();
-                  await store.recordObservation(value, async () => ({ detectionEnabled: true, recommendationEnabled: false }));
+                  await store.addRecord(value, async () => ({ detectionEnabled: true, recommendationEnabled: false }), { nearCheck: false });
                   await configStore.recordSuccess("storage").catch(() => {});
                 });
               } finally {
@@ -551,10 +508,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     }
     if (input.command === "skip_turn") {
       const key = keyFor(input.session_id, input.turn_id);
-      const current = staged.get(key);
-      if (current?.nextPhase === "review" && storage) await (await getStorage()).discardReview(input.session_id, input.turn_id);
       discard(key);
-      clearMeasurementState(key);
       turnReceipts.delete(key);
       skippedTurns.set(key, deps.now() + STAGING_TTL_MS);
       return { status: "ok", message: "本轮已跳过。", summary: await status() };
@@ -614,13 +568,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     }
     if (!value) {
       if (field === "detection_enabled") {
-        for (const [key, current] of staged) {
-          if (current.nextPhase === "review" && storage) {
-            const [sessionId, turnId] = key.split("\0");
-            await (await getStorage()).discardReview(sessionId!, turnId!);
-          }
-          discard(key);
-        }
+        for (const key of [...staged.keys()]) discard(key);
         turnReceipts.clear();
       }
       try {
@@ -639,7 +587,6 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       isControlPrompt(input.prompt) || isOptOut(input.prompt) || hasExplicitSkill(input.prompt) || hasCredential(input.prompt)) {
       return undefined;
     }
-    if (!extractContext) return undefined;
     const key = keyFor(input.session_id, input.turn_id);
     if (turnReceipts.has(key) || skippedTurns.has(key)) return undefined;
     if (!staged.has(key)) {
@@ -650,8 +597,8 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
         cwd: input.cwd,
         model: input.model,
         occurredAt: deps.now(),
-        nextPhase: "extract",
-        judgmentCount: 0,
+        phase: "record",
+        corrections: 0,
         decisionController: new AbortController(),
         cleanupTimer
       });
@@ -661,12 +608,13 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     return {key,current};
   };
   const hookContext = (input: StagePromptInput): UserPromptHookResult => ({ hookSpecificOutput: {
-    hookEventName: "UserPromptSubmit", additionalContext: `${extractContext}\n\nUse these exact Hook identifiers: ${hookIdentifiers(input)}.`
+    hookEventName: "UserPromptSubmit", additionalContext: recordInstructions(hookIdentifiers(input))
   } });
   const stagePrompt = async (input: StagePromptInput, startedAt: number, signal: AbortSignal): Promise<UserPromptHookResult> => {
     if (signal.aborted) return {};
     const config = await latestConfig();
     if (signal.aborted) return {};
+    if (config?.detection_enabled === true && config.clear_pending !== true) startRegroup(input.model);
     const local = stageLocally(input,config);
     if (!local || !config) return {};
     const {key,current} = local;
@@ -699,308 +647,133 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     return hookContext(input);
   };
 
-  const recordDecisionObservation = async (store: Storage, value: ObservationRecord, key: string, current: StagedPrompt,
-    config: Awaited<ReturnType<typeof configStore.refreshConfig>>) => {
-    const settings = config.decision_model, threshold = settings.matching?.threshold;
-    const expectedGeneration = config.data_generation;
-    current.matchingConfig = { generation: expectedGeneration, decisionRevision: config.decision_revision,
-      settings: JSON.stringify(settings), recommendationEnabled: config.recommendation_enabled };
-    const readControls = () => turnControls(key,current);
-    const scanStartedAt = deps.now(), scanWallStartedAt = performance.now();
-    const pending = await store.prepareDecisionMatch(value,readControls);
-    if (!pending) return undefined;
-    let outcome: DecisionMatchOutcome = {source:"main_model_fallback"};
-    if (pending.candidates.length === 0) outcome = {source:"decision_model",matchedWorkflowIds:[]};
-    else if (settings.enabled && settings.allow_external && threshold !== undefined &&
-      [pending.work,pending.capability,...pending.candidates.map(candidate=>candidate.prototype)]
-      .every(description=>Object.values(decisionDescription(description)).flat().every(isExternalContentSafe))) {
-      const deadline = Math.min(scanStartedAt + settings.match_timeout_ms,pending.expiresAt);
-      const wallDeadline = Math.min(scanWallStartedAt + settings.match_timeout_ms,performance.now()+pending.expiresAt-deps.now());
-      const content = JSON.stringify({work:decisionDescription(pending.work),capability:decisionDescription(pending.capability)});
-      const top: Array<{ workflowId: number; probability: number }> = [];
-      let uploadedBytes = 0, scanned = 0;
-      const matchFetch: typeof fetch = async (url,init) => {
-        if (typeof init?.body !== "string") throw new Error("MATCH_BODY_INVALID");
-        uploadedBytes += Buffer.byteLength(init.body,"utf8");
-        if (uploadedBytes > MATCH_SCAN_MAX_BODY_BYTES) throw new Error("MATCH_SCAN_BUDGET");
-        return (deps.fetch ?? fetch)(url,init);
-      };
-      for (let offset = 0; offset < pending.candidates.length; offset += DECISION_MAX_QUESTIONS) {
-        if (!(await readControls()).detectionEnabled) break;
-        const timeoutMs = Math.floor(Math.min(deadline-deps.now(),wallDeadline-performance.now()));
-        if (timeoutMs < 1) break;
-        const candidates = pending.candidates.slice(offset,offset+DECISION_MAX_QUESTIONS);
-        const result = await decideQuestions({content,questions:candidates.map(candidate=>({id:`workflow_${candidate.workflow_id}`,
-          criteria:`Does the work match this prototype's goal, reusable method, necessary conditions, inputs and output? Topic, tools or file format alone are insufficient. Do not invent missing requirements. Prototype: ${JSON.stringify(decisionDescription(candidate.prototype))}`}))},
-          {enabled:true,model:settings.model,apiKey:settings.api_key,timeoutMs,
-            signal:current.decisionController.signal,fetch:matchFetch});
-        if (!completeDecision(result) || deps.now() >= deadline || performance.now() >= wallDeadline) break;
-        for (const [index,candidate] of candidates.entries()) {
-          const answer = result.answers[index];
-          if (answer?.status !== "judged") break;
-          top.push({workflowId:candidate.workflow_id,probability:answer.yesProbability});
-          top.sort((a,b)=>b.probability-a.probability||a.workflowId-b.workflowId);
-          top.length = Math.min(top.length,2);
-          scanned++;
-        }
-      }
-      if (scanned === pending.candidates.length) {
-        const best = top[0], runnerUp = top[1];
-        outcome = best && best.probability >= threshold
-          ? {source:"decision_model",matchedWorkflowIds:[best.workflowId],...(runnerUp ? {runnerUpWorkflowId:runnerUp.workflowId} : {})}
-          : {source:"decision_model",matchedWorkflowIds:[]};
-      }
-    }
-    let stored = await withDataGeneration(expectedGeneration,() => store.finalizeDecisionMatch(pending.token,outcome,readControls));
-    if (stored === "stale" && current.invalidPhase === undefined && (await readControls()).detectionEnabled) {
-      current.invalidPhase = "review";
-      const fresh = await store.prepareDecisionMatch(value,readControls);
-      stored = fresh ? await withDataGeneration(expectedGeneration,() => store.finalizeDecisionMatch(fresh.token,{source:"main_model_fallback"},readControls)) : undefined;
-      if (stored && stored !== "stale" && stored.review) stored.review.payload.refresh_reason = "snapshot_stale";
-    }
-    return stored === "stale" ? undefined : stored;
-  };
-
-  const refreshStaleReview = async (key: string, current: StagedPrompt): Promise<ReviewRequiredResult | BudgetExceededResult |
-    { status: "accepted"; deferred: Array<{ position: number; reason: string }> }> => {
-    const store = await getStorage();
-    // Input correction and snapshot refresh share the existing single review recovery allowance.
-    if (await turnEligible(key,current) && current.invalidPhase !== "review" && current.reviewSetId) {
-      current.invalidPhase = "review";
-      try {
-        const refreshed = await store.refreshReview(current.reviewSetId, () => turnControls(key,current));
-        if (refreshed && await turnEligible(key,current)) {
-          if (refreshed.status === "review_required") current.reviewSetId = refreshed.review_set_id;
-          else rememberTurn(key,current,false);
-          return refreshed;
-        }
-      } catch (error) {
-        await recordFailure(error);
-      }
-    }
-    const [sessionId,turnId] = key.split("\0");
-    await store.discardReview(sessionId!,turnId!);
-    rememberTurn(key,current,false);
-    return { status: "accepted", deferred: [{ position: 0, reason: "review_snapshot_stale" }] };
-  };
-
-  const observeTurn = async (input: ObserveTurnInput): Promise<ObserveTurnResult> => {
-    discardExpired();
-    const maybeIds = input as Partial<{ session_id: unknown; turn_id: unknown }>;
-    if (typeof maybeIds.session_id !== "string" || typeof maybeIds.turn_id !== "string") return { status: "ignored" };
-    const key = keyFor(maybeIds.session_id, maybeIds.turn_id);
-    const current = staged.get(key);
-    if (!current) return { status: "ignored" };
-    if (current.nextPhase === "processing") return { status: "ignored" };
-    current.judgmentCount += 1;
-    const parsed = observeTurnSchema.safeParse(input);
-    if (!parsed.success) {
-      if (current.judgmentCount >= 2 && current.nextPhase !== "review") {
-        await discardPendingReview(current, maybeIds.session_id, maybeIds.turn_id);
-        discardRejectedTurn(key);
-        return { status: "invalid", code: "INVALID_INPUT", retry_allowed: false };
-      }
-      if (current.invalidPhase === current.nextPhase) {
-        await discardPendingReview(current, maybeIds.session_id, maybeIds.turn_id);
-        discardRejectedTurn(key);
-        return { status: "invalid", code: "INVALID_INPUT", retry_allowed: false };
-      }
-      current.invalidPhase = current.nextPhase;
-      return { status: "invalid", code: "INVALID_INPUT", retry_allowed: true };
-    }
-    if (parsed.data.phase !== current.nextPhase) {
-      if (current.judgmentCount >= 2) {
-        await discardPendingReview(current, maybeIds.session_id, maybeIds.turn_id);
-        discardRejectedTurn(key);
-      }
-      return { status: "ignored" };
-    }
-    if (hasPromptExcerpt(parsed.data, current.prompt)) {
-      const canCorrect = current.invalidPhase !== parsed.data.phase &&
-        (parsed.data.phase === "review" || current.judgmentCount < 2);
-      if (canCorrect) {
-        current.invalidPhase = parsed.data.phase;
-        return { status: "invalid", code: "PROMPT_EXCERPT", retry_allowed: true };
-      }
-      await discardPendingReview(current, maybeIds.session_id, maybeIds.turn_id);
-      discardRejectedTurn(key);
-      return { status: "invalid", code: "PROMPT_EXCERPT", retry_allowed: false };
-    }
-    if (parsed.data.phase === "review") {
-      const review = parsed.data;
-      if (parsed.data.review_set_id !== undefined && parsed.data.review_set_id !== current.reviewSetId) {
-        if (current.invalidPhase === "review") {
-          await discardPendingReview(current, maybeIds.session_id, maybeIds.turn_id);
-          discardRejectedTurn(key);
-          return { status: "invalid", code: "INVALID_INPUT", retry_allowed: false };
-        }
-        current.invalidPhase = "review";
-        return { status: "invalid", code: "INVALID_INPUT", retry_allowed: true };
-      }
-      let resolved: Awaited<ReturnType<Storage["resolveReview"]>> = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const store = await getStorage();
-          const config = await latestConfig();
-          if (config?.detection_enabled !== true || !await turnEligible(key, current)) {
-            await store.discardReview(parsed.data.session_id, parsed.data.turn_id);
-            discard(key);
-            return { status: "ignored" };
-          }
-          resolved = await withDataGeneration(current.matchingConfig?.generation ?? config.data_generation,
-            () => store.resolveReview(review, () => turnControls(key, current)));
-          if (resolved === "stale") return await refreshStaleReview(key,current);
-          await recordSuccess("storage");
-          break;
-        } catch (error) {
-          const code = error instanceof StorageError ? error.code : "DB_UNAVAILABLE";
-          if (!await turnEligible(key, current)) {
-            discard(key);
-            return { status: "ignored" };
-          }
-          // Reopening an idle handle can also hit the lock; retry the whole operation once.
-          if (code === "DB_BUSY" && attempt === 0) {
-            await new Promise(resolve => setTimeout(resolve, 25));
-            continue;
-          }
-          await recordFailure(error);
-          const retryAllowed = code === "DB_BUSY" && current.invalidPhase !== "review";
-          if (retryAllowed) current.invalidPhase = "review";
-          else {
-            await storage?.discardReview(parsed.data.session_id, parsed.data.turn_id);
-            discardRejectedTurn(key);
-          }
-          return { status: "unavailable", code, retry_allowed: retryAllowed,
-            instructions: retryAllowed
-              ? "SkillPing storage is busy; this review was not saved. Resubmit the same review once with the same identifiers and decisions. Do not re-extract."
-              : "SkillPing could not save this review. Stop SkillPing for this turn and continue the user's task; do not resubmit or re-extract." };
-        }
-      }
-      if (!await turnEligible(key, current)) {
-        discard(key);
-        return { status: "ignored" };
-      }
-      if (typeof resolved === "object") {
-        if (resolved.status === "review_required") current.reviewSetId = resolved.review_set_id;
-        else rememberTurn(key,current,false);
-        return resolved;
-      }
-      if (resolved === "invalid" || resolved === "evidence_required") {
-        const code = resolved === "evidence_required" ? "EVIDENCE_REQUIRED" as const : "INVALID_INPUT" as const;
-        if (current.invalidPhase === "review") {
-          await discardPendingReview(current, parsed.data.session_id, parsed.data.turn_id);
-          discardRejectedTurn(key);
-          return { status: "invalid", code, retry_allowed: false };
-        }
-        current.invalidPhase = "review";
-        return { status: "invalid", code, retry_allowed: true };
-      }
-      rememberTurn(key, current, resolved === true);
-      const deferred = parsed.data.decisions.flatMap((decision, position) =>
-        decision.verdict === "uncertain" ? [{ position, reason: "review_uncertain" }] : []);
-      return { status: "accepted", ...(deferred.length ? { deferred } : {}) };
-    }
-    if (parsed.data.disposition !== "analyze") {
-      discard(key);
-      return { status: "accepted", disposition: "skip" };
-    }
-    const correctedRetry = current.judgmentCount >= 2 && current.invalidPhase === parsed.data.phase;
-    if (current.judgmentCount >= 2 && !correctedRetry) {
-      discard(key);
-      return { status: "accepted" };
-    }
-    current.nextPhase = "processing";
-    if (!await turnEligible(key, current)) {
-      discard(key);
-      return { status: "ignored" };
-    }
-    let storageReview;
-    let storageBudget;
-    let deferred: Array<{ position: number; reason: string }> | undefined;
-    let matchingSource: import("./domain.js").MatchingSource | undefined;
-    let storageSucceeded = parsed.data.items.length === 0;
-    if (parsed.data.items.length > 0) {
+  const startRegroup = (model: string) => {
+    if (operations.regroup || operations.history || operations.blocked || operations.clearing) return;
+    const generation = dataGeneration;
+    const day = localDay(deps.now());
+    const job = (async () => {
       try {
         const store = await getStorage();
-        if (!await turnEligible(key, current)) {
-          discard(key);
-          return { status: "ignored" };
-        }
-        const config = await latestConfig();
-        if (config?.detection_enabled !== true || !await turnEligible(key, current)) {
-          discard(key);
-          return { status: "ignored" };
-        }
-        const value: ObservationRecord = {
-          codex_task_id: parsed.data.session_id,
-          turn_id: parsed.data.turn_id,
-          message_id: "",
-          source: "realtime",
-          occurred_at: current.occurredAt,
-          expires_at: current.occurredAt + RETENTION_MS,
-          workspace_path: current.cwd,
-          prompt: current.prompt,
-          recommendation_enabled: config.recommendation_enabled,
-          observations: parsed.data.items.map((item) => ({
-            relation: "new",
-            confidence: item.confidence,
-            variable_slots: item.variables ?? [],
-            capabilities: item.capabilities.map(candidate => "base" in candidate ? {
-              core_goal: candidate.core_goal,
-              input_roles: candidate.input_roles ?? item.input_roles,
-              output: candidate.output ?? item.output,
-              essential_steps: candidate.essential_steps ?? item.essential_steps,
-              variable_slots: candidate.variable_slots ?? [],
-              scope: candidate.scope,
-              confidence: candidate.confidence,
-            } : candidate),
-            fingerprint: {
-              core_goal: item.core_goal,
-              input_roles: item.input_roles,
-              output: item.output,
-              essential_steps: item.essential_steps,
-              scope: item.scope_hint
-            }
-          }))
-        };
-        const stored = await recordDecisionObservation(store,value,key,current,config);
-        if (!stored) { discard(key); return {status:"ignored"}; }
-        matchingSource = stored?.matching_source;
-        storageReview = stored?.review;
-        storageBudget = stored?.budget_exceeded;
-        deferred = stored?.deferred;
-        storageSucceeded = stored !== undefined;
+        if (!await store.regroupDue(day)) return;
+        const snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
+        if (!snapshot) return;
+        const answer = await runCodexWorker({ dataDir: deps.dataDir, spawnProcess: deps.spawnProcess, model,
+          prompt: regroupPrompt(snapshot.input, RECOMMENDATION_WINDOW_DAYS), schema: REGROUP_OUTPUT_SCHEMA,
+          startWorker: work => withDataGeneration(generation, work),
+          workerCancelled: async () => {
+            const config = await latestConfig();
+            return config === undefined || config.clear_pending === true || config.data_generation !== generation || config.detection_enabled !== true;
+          } });
+        const groups = sanitizeRegroup(answer, snapshot.input.records.map(record => record.id), snapshot.input.cards.map(card => card.id));
+        await withDataGeneration(generation, async () => {
+          await (await openStorageInsideGate()).applyRegroup(snapshot, groups);
+        });
+        await recordSuccess("grouping", generation);
+      } catch (error) {
+        if (error === dataOperationCancelled) return;
+        await recordHealthFailure("grouping", "GROUPING_ERROR", generation);
+      }
+    })();
+    operations.regroup = job;
+    operations.active.add(job);
+    void job.finally(() => {
+      if (operations.regroup === job) delete operations.regroup;
+      operations.active.delete(job);
+      void closeWhenIdle().catch(() => {});
+    }).catch(() => {});
+  };
+
+  const correction = (key: string, current: StagedPrompt,
+    code: Extract<RecordTurnResult, { status: "invalid" }>["code"], instructions: string): RecordTurnResult => {
+    current.corrections += 1;
+    if (current.corrections > MAX_CORRECTIONS) {
+      discard(key);
+      return { status: "invalid", code, retry_allowed: false, instructions: "Stop SkillPing calls for this turn and continue with the user's request." };
+    }
+    return { status: "invalid", code, retry_allowed: true, instructions };
+  };
+
+  const recordTurn = async (raw: unknown): Promise<RecordTurnResult> => {
+    discardExpired();
+    const ids = raw as Partial<{ session_id: unknown; turn_id: unknown }> | undefined;
+    const sessionId = typeof ids?.session_id === "string" ? ids.session_id : "";
+    const turnId = typeof ids?.turn_id === "string" ? ids.turn_id : "";
+    const key = keyFor(sessionId, turnId);
+    const current = staged.get(key);
+    if (!current) {
+      if (staged.size === 0) return { status: "ignored" };
+      // A mistyped or swapped id is correctable: name the turn when the other id identifies it.
+      const given = new Set([sessionId, turnId].filter(Boolean));
+      const hinted = [...staged].filter(([candidate, value]) => value.phase !== "processing" &&
+        candidate.split("\0").some(part => given.has(part)));
+      if (hinted.length === 1) {
+        const [hintKey, hint] = hinted[0]!;
+        const [hintSession, hintTurn] = hintKey.split("\0");
+        return correction(hintKey, hint, "UNKNOWN_TURN", `No SkillPing turn has these ids. This turn's ids are session_id=${JSON.stringify(hintSession)} turn_id=${JSON.stringify(hintTurn)}; call record_turn again with them.`);
+      }
+      return { status: "invalid", code: "UNKNOWN_TURN", retry_allowed: true,
+        instructions: "No SkillPing turn has these ids. Copy session_id and turn_id exactly from this turn's SkillPing context and call record_turn once more; if they are not available, continue without SkillPing." };
+    }
+    if (current.phase === "processing") return { status: "ignored" };
+    const parsed = recordTurnSchema.safeParse(raw);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return correction(key, current, "INVALID_INPUT", `Invalid record_turn input${issue ? ` at ${issue.path.join(".") || "root"}: ${issue.message}` : ""}. Send kind with a complete summary {goal, method, output, conditions} for record, or kind alone for follow_up and skip.`);
+    }
+    const input = parsed.data;
+    if (current.phase === "check") {
+      if (!("belongs_to" in input)) return correction(key, current, "INVALID_INPUT", "This turn is already recorded. Answer the check with belongs_to: a group number from the check, or null.");
+      if (input.belongs_to !== null && !current.checkGroups?.includes(input.belongs_to)) {
+        return correction(key, current, "UNKNOWN_GROUP", `belongs_to must be one of ${current.checkGroups?.join(", ") || "the listed groups"}, or null.`);
+      }
+      current.phase = "processing";
+      if (input.belongs_to === null) { rememberTurn(key, current, false); return { status: "accepted" }; }
+      try {
+        const store = await getStorage();
+        const { queued } = await store.assignToGroup({ recordId: current.recordId!, workflowId: input.belongs_to, codexTaskId: sessionId, turnId },
+          () => turnControls(key, current));
         await recordSuccess("storage");
+        if (!await turnEligible(key, current)) { discard(key); return { status: "ignored" }; }
+        rememberTurn(key, current, queued);
+        return { status: "accepted" };
       } catch (error) {
         await recordFailure(error);
-        const eligible = await turnEligible(key, current);
-        // End the failed turn without a receipt, so payload accounting cannot retry the key again.
         discard(key);
-        if (!eligible) return { status: "ignored" };
-        return { status: "unavailable",
-          code: error instanceof StorageError ? error.code : "DB_UNAVAILABLE",
-          retry_allowed: false,
-          instructions: "SkillPing extraction was not saved. Stop SkillPing for this turn and continue the user's task; do not resubmit or re-extract." };
+        return { status: "unavailable", code: error instanceof StorageError ? error.code : "DB_UNAVAILABLE", retry_allowed: false,
+          instructions: "SkillPing could not save this answer. Stop SkillPing calls for this turn and continue with the user's request." };
       }
     }
-    if (!await turnEligible(key, current)) {
-      discard(key);
-      return { status: "ignored" };
+    if ("belongs_to" in input) return correction(key, current, "INVALID_INPUT", "Record this turn first: send kind (record, follow_up or skip).");
+    if (input.kind !== "record") { discard(key); return { status: "accepted" }; }
+    if (hasPromptExcerpt(input.summary, current.prompt)) {
+      return correction(key, current, "PROMPT_EXCERPT", "The summary copies the user's wording. Describe the work in your own general words and call record_turn again.");
     }
-    if (storageBudget) {
+    if (hasPrivateDetail(input.summary)) {
+      return correction(key, current, "PRIVATE_DETAIL", "The summary contains a private detail (contact, credential, link or path). Keep the work, drop the detail and call record_turn again.");
+    }
+    current.phase = "processing";
+    try {
+      const store = await getStorage();
+      if (!await turnEligible(key, current)) { discard(key); return { status: "ignored" }; }
+      const result = await store.addRecord({ codex_task_id: sessionId, turn_id: turnId, source: "realtime",
+        occurred_at: current.occurredAt, expires_at: current.occurredAt + RETENTION_MS, workspace_path: current.cwd,
+        prompt: current.prompt, summary: input.summary }, () => turnControls(key, current));
+      await recordSuccess("storage");
+      if (!result || !await turnEligible(key, current)) { discard(key); return { status: "ignored" }; }
+      if (result.near.length) {
+        current.phase = "check";
+        current.recordId = result.record_id;
+        current.checkGroups = result.near.map(card => card.id);
+        return { status: "check_required", instructions: nearCheckText(result.near) };
+      }
       rememberTurn(key, current, false);
-      return storageBudget;
+      return { status: "accepted" };
+    } catch (error) {
+      await recordFailure(error);
+      discard(key);
+      return { status: "unavailable", code: error instanceof StorageError ? error.code : "DB_UNAVAILABLE", retry_allowed: false,
+        instructions: "SkillPing could not save this record. Stop SkillPing calls for this turn and continue with the user's request." };
     }
-    if (storageReview && storageReview.requests.length > 0) {
-      current.nextPhase = "review";
-      current.reviewSetId = storageReview.payload.review_set_id;
-      if (correctedRetry || storageReview.payload.refresh_reason === "snapshot_stale") current.invalidPhase = "review";
-      else delete current.invalidPhase;
-      return storageReview.payload;
-    }
-    if (storageReview) await (await getStorage()).discardReview(parsed.data.session_id, parsed.data.turn_id);
-    rememberTurn(key, current, storageSucceeded);
-    return { status: "accepted", ...(matchingSource ? {matching_source:matchingSource} : {}), ...(deferred?.length ? { deferred } : {}) };
   };
 
   const claimDispatch = async (input: ClaimDispatchInput): Promise<StopHookResult> => {
@@ -1056,7 +829,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
 
     if (!await dispatchEnabled() || !claim.recommendation_id) { await failClaim("search_cancelled"); return {}; }
     const reason = JSON.stringify({
-      capability: claim.prototype,
+      work: { ...claim.prototype, examples: claim.examples },
       rules: `Bundled find-skills guide: ${JSON.stringify(path.resolve(deps.pluginRoot, "third-party/find-skills/SKILL.md"))}\n${RECOMMENDATION_RULES}`,
       finish_call: {tool:"finish_recommendation",arguments:{recommendation_id:claim.recommendation_id}},
     });
@@ -1077,105 +850,12 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     }
   };
 
-  const getReviewEvidence = async (raw: unknown): Promise<ReviewEvidenceResult> => {
-    const parsed = reviewEvidenceInputSchema.safeParse(raw);
-    if (!parsed.success) {
-      // A page-size typo must use the same recovery allowance as review correction.
-      const corrected = raw && typeof raw === "object" && !Array.isArray(raw)
-        ? reviewEvidenceInputSchema.safeParse({ ...raw, limit: undefined }) : undefined;
-      const pending = corrected?.success ? [...staged].find(([, current]) =>
-        current.nextPhase === "review" && current.reviewSetId === corrected.data.review_set_id) : undefined;
-      if (!pending) return { status: "invalid", code: "INVALID_INPUT" };
-      const [key, current] = pending;
-      const retryAllowed = await turnEligible(key, current) && current.invalidPhase !== "review";
-      if (retryAllowed) current.invalidPhase = "review";
-      else {
-        const [sessionId, turnId] = key.split("\0");
-        await discardPendingReview(current, sessionId!, turnId!);
-        discardRejectedTurn(key);
-      }
-      return { status: "invalid", code: "INVALID_INPUT", field: "limit", retry_allowed: retryAllowed,
-        instructions: retryAllowed
-          ? "limit must be an integer from 1 to 50. Retry this evidence call once with the same IDs and cursor, omitting limit to use the budgeted default. Do not re-extract or submit uncertain for this parameter error."
-          : "Stop SkillPing for this turn and continue the user's task; the shared correction allowance is exhausted or the turn is no longer eligible." };
-    }
-    const input = parsed.data;
-    if (!storage || operations.blocked) return { status: "error", code: "REVIEW_SET_UNAVAILABLE" };
-    for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const stagedReview = [...staged].find(([,current])=>current.nextPhase==="review" && current.reviewSetId===input.review_set_id);
-      if (!stagedReview) return {status:"error",code:"REVIEW_SET_UNAVAILABLE"};
-      const result = await (await getStorage()).getReviewEvidence(input,
-        () => turnControls(stagedReview[0],stagedReview[1]),
-        () => refreshStaleReview(stagedReview[0],stagedReview[1]));
-      await recordSuccess("storage");
-      return result;
-    } catch (error) {
-      if (error instanceof StorageError && error.code === "DB_BUSY" && attempt === 0) {
-        await new Promise(resolve => setTimeout(resolve, 25));
-        continue;
-      }
-      await recordFailure(error);
-      if (error instanceof StorageError && error.code === "DB_BUSY") {
-        const pending = [...staged].find(([, current]) => current.reviewSetId === input.review_set_id);
-        if (pending) {
-          const [sessionId, turnId] = pending[0].split("\0");
-          await storage?.discardReview(sessionId!, turnId!);
-          discardRejectedTurn(pending[0]);
-        }
-        return { status: "error", code: "DB_BUSY", retry_allowed: false,
-          instructions: "SkillPing evidence is temporarily unavailable because storage is busy after one internal retry. Stop SkillPing for this turn and continue the user's task; do not re-extract or resubmit." };
-      }
-      return { status: "error", code: "REVIEW_SET_UNAVAILABLE" };
-    }
-    }
-    return { status: "error", code: "REVIEW_SET_UNAVAILABLE" };
-  };
-
-  const persistPayloadMeasurement = async (input: PayloadMeasurementInput) => {
-    const key = keyFor(input.session_id, input.turn_id);
-    const detached = detachedMeasurements.delete(key);
-    const eligible = staged.has(key) || detached ||
-      (input.result_status !== "ignored" && turnReceipts.has(key));
-    if (!eligible) return;
-    const occurredAt = deps.now();
-    const measurement: PayloadMeasurement = {
-      codexTaskId: input.session_id,
-      turnId: input.turn_id,
-      occurredAt,
-      expiresAt: occurredAt + RETENTION_MS,
-      phase: input.phase,
-      resultStatus: input.result_status,
-      ...measurePayloadText(input.payload),
-      budgetMode: input.budget_mode,
-      applicableLimit: input.applicable_limit,
-    };
-    const remaining = [...pendingMeasurements.get(key) ?? [], measurement];
-    try {
-      const store = await getStorage();
-      while (remaining.length) {
-        if (!await store.recordPayloadMeasurement(remaining[0]!)) {
-          if (staged.has(key)) pendingMeasurements.set(key, remaining);
-          return;
-        }
-        remaining.shift();
-      }
-      pendingMeasurements.delete(key);
-      await recordSuccess("storage");
-    } catch (error) {
-      if (staged.has(key)) pendingMeasurements.set(key, remaining);
-      await recordFailure(error);
-    }
-  };
-
   let confirmation: { sessionId: string; token: string; expiresAt: number; generation: number;
     dataGeneration: number; clearPending: boolean } | undefined;
   function invalidateState() {
     for (const key of staged.keys()) discard(key);
     turnReceipts.clear();
     skippedTurns.clear();
-    pendingMeasurements.clear();
-    detachedMeasurements.clear();
     confirmation = undefined;
     configStore.resetImportSnapshot();
   }
@@ -1224,15 +904,16 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       return Promise.race([track(() => stagePrompt(input,startedAt,controller.signal), {}),fallback])
         .finally(() => clearTimeout(hookTimer));
     },
-    observeTurn: input => track(() => observeTurn(input), { status: "ignored" }),
-    getReviewEvidence: input => track(() => getReviewEvidence(input), { status: "error", code: "REVIEW_SET_UNAVAILABLE" }),
+    recordTurn: input => track(() => recordTurn(input), { status: "ignored" }),
     claimDispatch: input => track(() => claimDispatch(input), {}),
     finishRecommendation: input => track(() => finishRecommendation(input), {status:"ignored"}),
     control: input => input?.command === "help" || input?.command === "request_clear" || input?.command === "confirm_clear"
       ? control(input)
       : track(() => control(input), { status: "unavailable", code: "CLEAR_FAILED", message: "清空已取消旧操作。" }),
   };
-  payloadMeasurementRecorders.set(engine, input => track(() => persistPayloadMeasurement(input), undefined));
   idleStorageReleasers.set(engine, closeWhenIdle);
+  backgroundWaiters.set(engine, async () => {
+    while (operations.regroup || operations.history) await Promise.allSettled([operations.regroup, operations.history]);
+  });
   return engine;
 }

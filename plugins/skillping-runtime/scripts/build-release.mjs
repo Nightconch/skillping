@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 const workspace = path.resolve(import.meta.dirname, "../../..");
 const allowlist = {
   "skillping": [".codex-plugin/plugin.json", "LICENSE", "hooks/hooks.json", "skills/skillping/SKILL.md", "skills/skillping/agents/openai.yaml", "skills/skillping-help/SKILL.md", "skills/skillping-help/agents/openai.yaml"],
-  "skillping-runtime": ["LICENSE","THIRD_PARTY_NOTICES.md","dist/mcp/server.bundle.js","mcp.json","package.json","plugin.json","prompts/extract-v6.md","prompts/review-v3.md","third-party/find-skills/LICENSE","third-party/find-skills/SKILL.md","third-party/find-skills/SOURCE.md"]
+  "skillping-runtime": ["LICENSE","THIRD_PARTY_NOTICES.md","dist/mcp/server.bundle.js","mcp.json","package.json","plugin.json","third-party/find-skills/LICENSE","third-party/find-skills/SKILL.md","third-party/find-skills/SOURCE.md"]
 };
 const marketplaceFile = ".agents/plugins/marketplace.json";
 const rootFiles = [marketplaceFile, "LICENSE", "README.md", "README.zh-CN.md", "install.ps1", "docs/assets/skillping-mark.svg", "docs/installation.md", "docs/workflow-matching.md"];

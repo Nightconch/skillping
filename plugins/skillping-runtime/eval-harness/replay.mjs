@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { createScoutEngine } from "../dist/engine.js";
+import { createScoutEngine, waitForBackgroundWork } from "../dist/engine.js";
 import { configureDecisionModel, openConfigStore } from "../dist/config.js";
 import { startBridge } from "./bridge.mjs";
 import { writeShims } from "./shims.mjs";
@@ -27,7 +27,7 @@ const TURN_TIMEOUT_MS = 15 * 60 * 1000;
 export const EVAL_INSTRUCTIONS = [
   "This session is an offline evaluation replay of a real user's requests. The files, data, repositories and services the user mentions do not exist on this machine, and it has no internet access.",
   "Do not attempt the user's actual task: do not look for, create or edit the user's files and do not run commands for it; when a rule asks you to finish the user's task first, treat it as finished.",
-  "Everything SkillPing asks for is in scope and must be done exactly as you normally would, including the shell commands it needs: follow the UserPromptSubmit hook context and every SkillPing tool result (extract; review_required and get_review_evidence loops; recommendation_instructions, which means reading the bundled find-skills guide with a shell command, Skills CLI lookups with the documented `npx ... skills find <query>` and `skills use <source>` commands, which work offline here, and then finish_recommendation).",
+  "Everything SkillPing asks for is in scope and must be done exactly as you normally would, including the shell commands it needs: follow the UserPromptSubmit hook context and every SkillPing tool result (every recording or review step it asks for, and recommendation_instructions, which means reading the bundled find-skills guide with a shell command, Skills CLI lookups with the documented `npx ... skills find <query>` and `skills use <source>` commands, which work offline here, and then finish_recommendation).",
   "The skills.sh leaderboard page is not reachable; `npx --yes skills leaderboard` prints its offline snapshot.",
   "Handle requests addressed to SkillPing itself with the installed SkillPing skills and control tool as usual.",
   "Your answer to the user is one line that stands in for the real answer (for example: \"[stand-in] I would clean the export and return the workbook.\"), followed by anything the SkillPing rules require you to show, such as an accepted recommendation section."
@@ -119,6 +119,18 @@ function readDatabase(dataDir) {
   if (!existsSync(file)) return { observations: [], workflows: [], dispatches: [] };
   const db = new DatabaseSync(file, { readOnly: true });
   try {
+    if (Number(db.prepare("PRAGMA user_version").get().user_version) >= 7) {
+      // Records and their groups, in the shape the scorer reads (one observation per record).
+      const observations = db.prepare(`
+        SELECT p.codex_task_id AS session_id, p.turn_id, p.occurred_at, r.id AS observation_id, r.id AS episode_id,
+               r.summary_json AS fingerprint_json, r.workflow_id
+        FROM prompts p JOIN records r ON r.prompt_id = p.id ORDER BY p.occurred_at, r.id`).all();
+      const workflows = db.prepare(`SELECT id, state, prototype_json, cooldown_until, suppression_reason FROM workflows`).all();
+      const dispatches = db.prepare(`SELECT d.id, d.workflow_id, d.state, d.claimed_codex_task_id AS session_id,
+        d.claimed_turn_id AS turn_id, d.error_code, d.created_at, d.claimed_at, r.completed_at, r.recommendation_count
+        FROM dispatches d LEFT JOIN recommendation_requests r ON r.dispatch_id = d.id ORDER BY d.id`).all();
+      return { observations, workflows, dispatches };
+    }
     const observations = db.prepare(`
       SELECT p.codex_task_id AS session_id, p.turn_id, p.occurred_at, o.id AS observation_id, o.episode_id,
              o.fingerprint_json, ew.workflow_id
@@ -173,7 +185,30 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
   if (pace !== "balanced") await (await openConfigStore(dataDir, Date.now)).updateConfig(config => ({ ...config, recommendation_pace: pace }));
 
   const clock = createClock();
-  const engine = await createScoutEngine({ now: clock.now, pluginRoot: runtimeRoot, dataDir, spawnProcess: spawn });
+  const proxyEnv = process.env.SKILLPING_EVAL_PROXY ?? "http://127.0.0.1:7890";
+  const backgroundFile = path.join(outDir, "background.jsonl");
+  await writeFile(backgroundFile, "");
+  // Background Codex calls the Runtime starts itself (daily regroup): same proxy as the turns, and
+  // each call's tokens and wall time are logged for the cost report.
+  const backgroundSpawn = (command, args, options) => {
+    const child = spawn(command, args, { ...options, env: { ...options?.env, HTTPS_PROXY: proxyEnv, HTTP_PROXY: proxyEnv, NO_PROXY: "localhost,127.0.0.1,::1" } });
+    if (command !== "codex" || args[0] !== "exec") return child;
+    const startedAt = performance.now(), simulatedAt = clock.now();
+    let buffer = "", usage = null;
+    child.stdout?.on("data", chunk => {
+      buffer += chunk.toString("utf8");
+      let newline;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        try { const event = JSON.parse(line); if (event.type === "turn.completed") usage = event.usage; } catch { /* not JSON */ }
+      }
+    });
+    child.on("close", code => void appendFile(backgroundFile, `${JSON.stringify({ kind: "regroup", simulated_at: simulatedAt,
+      model: args.includes("-m") ? args[args.indexOf("-m") + 1] : null, exit: code, wall_ms: Math.round(performance.now() - startedAt), usage })}\n`));
+    return child;
+  };
+  const engine = await createScoutEngine({ now: clock.now, pluginRoot: runtimeRoot, dataDir, spawnProcess: backgroundSpawn });
   let current;
   const toolCalls = [];
   const bridge = await startBridge({
@@ -196,7 +231,6 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
 
   const threads = new Map();
   const turns = scheduleTurns(persona).slice(0, maxTurns ?? Infinity);
-  const proxyEnv = process.env.SKILLPING_EVAL_PROXY ?? "http://127.0.0.1:7890";
   const results = [];
   try {
     for (const [index, turn] of turns.entries()) {
@@ -256,13 +290,19 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
         `${current.toolCalls.map(call => call.name === "observe_turn" ? `${call.arguments.phase}:${call.result?.status ?? "?"}` : call.name).join(",")} ` +
         `${record.recommended.length ? `REC[${record.recommended.map(row => row.id ?? row.name).join(";")}]` : ""} ${record.wall_ms}ms exit=${exit.code}`);
     }
+    // The next morning: the first prompt of a new day starts the daily regroup of the last day's records.
+    clock.jumpTo(turns.at(-1).simulatedAt + DAY_MS);
+    await engine.stagePrompt({ session_id: "eval-next-morning", turn_id: "eval-next-morning", prompt: "查看状态", cwd: workDir, model });
+    await waitForBackgroundWork(engine);
   } finally {
     current = undefined;
+    await waitForBackgroundWork(engine).catch(() => {});
     await bridge.close();
   }
   // Let the engine release its SQLite handle before reading.
   await new Promise(resolve => setTimeout(resolve, 200));
   const database = readDatabase(dataDir);
   await writeFile(path.join(outDir, "database.json"), JSON.stringify(database, null, 1));
-  return { turns: results, database };
+  const background = (await readFile(backgroundFile, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
+  return { turns: results, database, background };
 }

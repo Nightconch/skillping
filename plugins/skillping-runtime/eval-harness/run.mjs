@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 import { loadPool } from "./pool.mjs";
 import { replayPersona } from "./replay.mjs";
 import { scorePersona, aggregate } from "./score.mjs";
+import { HEAVY_USERS, mergePersonas } from "./grouping/heavy.mjs";
 
 const { values: options } = parseArgs({ options: {
   eval: { type: "string", default: "../skillping-eval" },
@@ -29,6 +30,7 @@ const { values: options } = parseArgs({ options: {
   sqwish: { type: "boolean", default: false },
   pace: { type: "string", default: "balanced" },
   "persona-file": { type: "string" },
+  heavy: { type: "boolean", default: false },
   "score-only": { type: "boolean", default: false }
 } });
 if (!options.out) throw new Error("--out is required");
@@ -68,9 +70,13 @@ const evalDir = path.resolve(options.eval);
 const outDir = path.resolve(options.out);
 const workRoot = path.resolve(options.work ?? path.join(evalDir, ".harness-tmp", path.basename(outDir)));
 const filter = options.personas?.split(",").map(id => id.trim());
+// --heavy replays the merged heavy users (4 personas' streams as one person, see grouping/heavy.mjs).
 const personas = options["persona-file"]
   ? [JSON.parse(await readFile(options["persona-file"], "utf8"))]
-  : await loadPersonas(evalDir, filter);
+  : options.heavy
+    ? await loadPersonas(evalDir).then(all => Object.entries(HEAVY_USERS).map(([id, sources]) =>
+        mergePersonas(id, sources.map(source => all.find(p => p.persona.id === source)))).filter(p => !filter || filter.includes(p.persona.id)))
+    : await loadPersonas(evalDir, filter);
 const skillPool = { ...loadPool(path.join(evalDir, "skill-pool")), dir: path.join(evalDir, "skill-pool") };
 const defaults = await codexDefaults();
 const model = options.model ?? defaults.model, effort = options.effort ?? defaults.effort;
@@ -91,7 +97,9 @@ for (let run = firstRun; run < firstRun + runs; run++) for (const persona of per
   let replay;
   if (options["score-only"]) {
     const turns = (await readFile(path.join(rawDir, "turns.jsonl"), "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
-    replay = { turns, database: JSON.parse(await readFile(path.join(rawDir, "database.json"), "utf8")) };
+    const backgroundFile = path.join(rawDir, "background.jsonl");
+    const background = existsSync(backgroundFile) ? (await readFile(backgroundFile, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+    replay = { turns, database: JSON.parse(await readFile(path.join(rawDir, "database.json"), "utf8")), background };
   } else {
     const startedAt = Date.now();
     await log(`start ${id} run ${run}`);

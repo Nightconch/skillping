@@ -8,19 +8,16 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { createScoutEngine, recordPayloadMeasurement, releaseIdleStorage } from "../engine.js";
+import { createScoutEngine, releaseIdleStorage } from "../engine.js";
 import { configureDecisionModel } from "../config.js";
 import {
   controlSchema,
   finishRecommendationSchema,
   type FinishRecommendationInput,
-  observeTurnSchema,
-  reviewEvidenceInputSchema,
+  recordTurnSchema,
   type EngineDeps,
-  type ObserveTurnInput,
   type ScoutEngine
 } from "../domain.js";
-import { reviewPayloadBudget } from "../review-packet.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -38,14 +35,9 @@ const claimDispatchSchema = {
   stop_hook_active: z.boolean()
 };
 
-const reviewEvidenceToolSchema = z.looseObject({}).meta(z.toJSONSchema(reviewEvidenceInputSchema, {
-  target: "draft-7", io: "input"
-}));
-
 export const TOOL_NAMES = [
   "stage_prompt",
-  "observe_turn",
-  "get_review_evidence",
+  "record_turn",
   "finish_recommendation",
   "claim_dispatch",
   "control"
@@ -80,7 +72,6 @@ export async function verifyPluginDirectories(pluginRoot: string, dataDir: strin
 }
 
 export function createHandlers(engine: ScoutEngine) {
-  const retrying = new Set<string>();
   const run = async <T>(work: () => Promise<T>) => {
     try { return await work(); }
     finally { await releaseIdleStorage(engine); }
@@ -89,35 +80,14 @@ export function createHandlers(engine: ScoutEngine) {
     async stage_prompt(input: z.infer<z.ZodObject<typeof stagePromptSchema>>) {
       return run(() => engine.stagePrompt(input));
     },
-    async observe_turn(input: ObserveTurnInput) {
+    async record_turn(input: unknown) {
       return run(async () => {
-        const key = `${input.session_id}\0${input.turn_id}`;
-        const measurementPhase = retrying.has(key) ? "retry" : input.phase;
-        const result = await engine.observeTurn(input);
-        let finalResult: Record<string, unknown> = result;
-        if (result.status === "accepted") {
-          const dispatch = await engine.claimDispatch({
-            session_id: input.session_id, turn_id: input.turn_id, stop_hook_active: false
-          });
-          finalResult = dispatch.reason ? { ...result, recommendation_instructions: dispatch.reason } : result;
-        }
-        if ((result.status === "invalid" || result.status === "unavailable") && result.retry_allowed) retrying.add(key);
-        else retrying.delete(key);
-        const budget = reviewPayloadBudget(finalResult);
-        await recordPayloadMeasurement(engine, {
-          session_id: input.session_id,
-          turn_id: input.turn_id,
-          phase: measurementPhase,
-          result_status: result.status,
-          payload: JSON.stringify(finalResult),
-          budget_mode: budget?.budgetMode ?? "unbudgeted",
-          applicable_limit: budget?.applicableLimit ?? null,
-        });
-        return finalResult;
+        const result = await engine.recordTurn(input);
+        if (result.status !== "accepted") return result;
+        const ids = input as { session_id: string; turn_id: string };
+        const dispatch = await engine.claimDispatch({ session_id: ids.session_id, turn_id: ids.turn_id, stop_hook_active: false });
+        return dispatch.reason ? { ...result, recommendation_instructions: dispatch.reason } : result;
       });
-    },
-    async get_review_evidence(input: unknown) {
-      return run(() => engine.getReviewEvidence(input));
     },
     async claim_dispatch(input: z.infer<z.ZodObject<typeof claimDispatchSchema>>) {
       return run(async () => {
@@ -170,15 +140,10 @@ export function createMcpServer(engine: ScoutEngine) {
     inputSchema: stagePromptSchema
   }, async (input) => toMcpResult(await handlers.stage_prompt(input)));
 
-  server.registerTool("observe_turn", {
-    description: "For a staged turn, use phase=extract with schema_version=6, or phase=review with schema_version=3. Copy session_id/turn_id from the Hook; send only fields for that phase. Extract: skip requires items=[]; analyze requires exactly one independent work and one capability. Same-work continuation, format changes and requirement updates use skip. A new independent work in the same chat still uses analyze. Do not supply relation. Work has 0–4 essential_steps; lists must be arrays and supplied text must be nonempty. Review: follow review_required.rules and review_call, echo review_set_id, and submit at most 12 decisions with unique request_id values from that set. Use verdict, not decision. Only same supplies a positive integer selected_workflow_id (capability) or selected_episode_id (episode); episode permits only same/uncertain. Details and confirmation evidence must be loaded as instructed. On retry_allowed:true correct once with the same IDs, or refreshed IDs when supplied; on retry_allowed:false or budget_exceeded stop SkillPing calls and continue the user's task.",
-    inputSchema: objectRootSchema(observeTurnSchema, false)
-  }, async (input) => toMcpResult(await handlers.observe_turn(input as ObserveTurnInput)));
-
-  server.registerTool("get_review_evidence", {
-    description: "Pass review_set_id from review_required and request_id from the selected request. Omit workflow_id for active frozen catalog pages; include an active catalog ID for the full prototype, counts and concrete evidence. session_id/turn_id belong to observe_turn. When has_more is true, pass that page's next_cursor; keep catalog and evidence cursors separate. Prefer omitting limit; if supplied, it must be an integer 1–50. same requires loaded details; confirm and scan.phase=final require all selected evidence pages. A decision_model final comparison requires all active candidates' evidence. Follow normal review_required batches with their current set ID. Reads do not change classification.",
-    inputSchema: reviewEvidenceToolSchema
-  }, async (input) => toMcpResult(await handlers.get_review_evidence(input)));
+  server.registerTool("record_turn", {
+    description: "Call once after finishing the user's request in a turn with SkillPing context, using that context's session_id and turn_id. kind=record (new independent work) needs summary {goal, method, output, conditions}; follow_up and skip need only kind. On check_required, answer with belongs_to (a listed group number or null). On invalid with retry_allowed:true, correct once as instructed; otherwise continue without SkillPing. Follow recommendation_instructions when present.",
+    inputSchema: objectRootSchema(recordTurnSchema, false)
+  }, async (input) => toMcpResult(await handlers.record_turn(input)));
 
   server.registerTool("claim_dispatch", {
     description: "Hook-only Stop cleanup boundary. The host supplies session_id and turn_id as strings and stop_hook_active as a boolean. Do not call manually. Never emits a conversation continuation.",
@@ -186,7 +151,7 @@ export function createMcpServer(engine: ScoutEngine) {
   }, async (input) => toMcpResult(await handlers.claim_dispatch(input)));
 
   server.registerTool("finish_recommendation", {
-    description: "Finish once using recommendation_instructions.finish_call; copy its recommendation_id. Complete the core user work before comparison. For completed and no_improvement, first pass the packet's NORMAL FINISH CHECK. With fewer than two qualifying choices and remaining six-Skill inspection capacity, inspect plausible unread leaderboard leads, then use the current request's one supplemental query if still needed and not yet attempted. Old requests do not spend this budget; an adequate applied baseline does not bypass continuation. completed requires recommendation_count integer 0–3 after bounded search and body checks, counting only concrete improvements when an actually applied core Skill is the baseline. no_improvement requires baseline_skill (exact applied core Skill reference) and no count: only when it satisfies the whole frozen capability and successful bounded comparison finds no improvement; permanently silences automatic search for this capability and scope, not observations or explicit user searches. Installation, reading, auxiliary use, failed/incomplete lookup or uncertainty cannot justify silence. unavailable omits count and requires unavailable_reason: tools_missing after host discovery, guide_unreadable after failed guide read, lookup_failed after failed/denied required lookup in this request, or query_unsafe when no safe public query exists. Unstarted/unfinished checks and old failure receipts are not current lookup failures; continue allowed checks. Genuine unresolved interruption uses host Stop/expiry cleanup, not an invented receipt or a manual Hook call. Submit only the chosen receipt fields, no bodies, paths, queries or usage telemetry. Ten-minute expiry starts at packet receipt; expiry cannot authorize silence. Only accepted completed permits displaying recommendations; accepted no_improvement stays silent. Do not retry within the turn.",
+    description: "Finish a recommendation request once, after the bounded search in its rules: copy recommendation_id from finish_call and add status completed (recommendation_count 0–3), no_improvement (baseline_skill) or unavailable (unavailable_reason). Only an accepted completed with a count above 0 permits showing recommendations. Do not retry.",
     inputSchema: objectRootSchema(finishRecommendationSchema, false)
   }, async (input) => toMcpResult(await handlers.finish_recommendation(input as FinishRecommendationInput)));
 

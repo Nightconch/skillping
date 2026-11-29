@@ -6,6 +6,8 @@ const ENV_KEYS = [
   "PATH", "Path", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP",
   "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "CODEX_HOME", "LANG", "LC_ALL",
+  // Background Codex calls reach the model through the same proxy as the user's Codex.
+  "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
 ] as const;
 
 export const sanitizedCodexEnv = () => Object.fromEntries(ENV_KEYS.flatMap((key) =>
