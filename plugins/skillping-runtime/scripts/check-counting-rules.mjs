@@ -263,6 +263,15 @@ test("both switches gate counting and dispatch independently", async t => {
     assert.equal(fresh.detection_enabled, detection_enabled, "COUNT_SWITCHES: detection preference survives fresh store");
     assert.equal(fresh.recommendation_enabled, recommendation_enabled, "COUNT_SWITCHES: recommendation preference survives fresh store");
   }
+  const late = await engineFixture(t);
+  for (let i = 0; i < 2; i++) { await late.stage(`late-task-${i}`, `late-${i}`); await late.recordTurn(`late-task-${i}`, `late-${i}`); late.regroup(); }
+  await late.stage("late-task-0", "late-check");
+  assert.equal((await late.engine.recordTurn({ session_id: "late-task-0", turn_id: "late-check", kind: "record", summary })).status, "check_required");
+  await late.engine.control({ command: "disable_recommendations" });
+  assert.equal((await late.engine.recordTurn({ session_id: "late-task-0", turn_id: "late-check", belongs_to: 1 })).status, "accepted",
+    "COUNT_SWITCHES: the check answer is still recorded");
+  assert.equal(late.pending(), 0, "COUNT_SWITCHES: recommendations turned off before the check answer queue nothing");
+  assert.equal(Number(late.cardinalities().records), 3, "COUNT_SWITCHES: the answered record still counts");
 });
 
 test("each configured pace sets the in-turn check and real dispatch eligibility", async t => {

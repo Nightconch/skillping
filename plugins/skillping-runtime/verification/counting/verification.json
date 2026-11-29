@@ -1,11 +1,10 @@
 {
-  "sync_commit": "343a9e4b9695f222e8b76427b2d8b28760402f75",
+  "sync_commit": "57fbb0c515a110dc60fbf19de5a89a0292a8e179",
   "sources": {
-    "src/config.ts": "6d25abdfc38e4b951edbb362f4089006e22fe5cb040b0c726bf48940db1e7c78",
-    "src/storage.ts": "e188024d12c8499371c516547e2cb5d30c05615a8d8294828196a7e6b20e947c",
-    "src/engine.ts": "15b06d7363b1558d20f04e8d3ea223c55f8f8b2cb15bce654d9adc870bd6249d",
-    "src/domain.ts": "9c511c4fe87932f5358b5301b10c9932d23eb2da4f6a150c8da926aa7b78144e",
-    "src/matcher.ts": "132779cf4003a13d0c90f011d93cb252170e3341c873d88373ff1045e2c58a4f",
+    "src/config.ts": "6ce7c2c815e864ba7b0b81ac5eb3612484b0a3eafb8b5c938d2b7df88e7f1cd1",
+    "src/storage.ts": "25399ee303d8ae083c1bbcd4c1512c6619324441f29aa725dd5875a18cf0d1d7",
+    "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
+    "src/domain.ts": "3fc15d344a40f27b52918077d1fa190144f8bf5d8d991e99c2568bd395040401",
     "package-lock.json": "b17ee1494a9e3d60729d1dc441e14a562866adbb42feb0328a26c2cd69b6d5d2"
   },
   "mutations": [
@@ -22,11 +21,11 @@
       "rule": "COUNT_TASKS",
       "test": "pace thresholds",
       "source": "src/storage.ts",
-      "before": "COUNT(DISTINCT e.codex_task_id) AS task_count FROM episode_workflows ew",
-      "after": "COUNT(e.codex_task_id) AS task_count FROM episode_workflows ew"
+      "before": "COUNT(DISTINCT p.codex_task_id) AS task_count FROM records r JOIN prompts p ON p.id=r.prompt_id",
+      "after": "COUNT(p.codex_task_id) AS task_count FROM records r JOIN prompts p ON p.id=r.prompt_id"
     },
     {
-      "id": "M_RETRY_NEW_EPISODE",
+      "id": "M_RETRY_NEW_RECORD",
       "rule": "COUNT_DEDUPE",
       "test": "repeated submissions",
       "source": "src/storage.ts",
@@ -38,24 +37,16 @@
       "rule": "COUNT_WINDOW",
       "test": "rolling counts",
       "source": "src/storage.ts",
-      "before": ".get(workflowId, at-WORKFLOW_WINDOW_MS, at, at, at-WORKFLOW_WINDOW_MS, at)",
-      "after": ".get(workflowId, at-WORKFLOW_WINDOW_MS-1, at, at, at-WORKFLOW_WINDOW_MS, at)"
-    },
-    {
-      "id": "M_PROJECT_CROSS_SCOPE",
-      "rule": "COUNT_SCOPE",
-      "test": "global evidence",
-      "source": "src/storage.ts",
-      "before": "AND scope_kind=? AND (scope_kind='global' OR lower(replace(scope_value,char(92),'/'))=?) ORDER BY id",
-      "after": "AND scope_kind=? AND (scope_kind IN ('global','project') OR lower(replace(scope_value,char(92),'/'))=?) ORDER BY id"
+      "before": ".get(workflowId, at, at-WORKFLOW_WINDOW_MS, at)",
+      "after": ".get(workflowId, at, at-WORKFLOW_WINDOW_MS-1, at)"
     },
     {
       "id": "M_RECOMMENDATION_OFF",
       "rule": "COUNT_SWITCHES",
       "test": "both switches",
       "source": "src/storage.ts",
-      "before": "if (!enabled || !row || row.state!==\"confirmed\" || row.prototype_version!==3 || !controlled(row,at,cwd) ||",
-      "after": "if (!row || row.state!==\"confirmed\" || row.prototype_version!==3 || !controlled(row,at,cwd) ||"
+      "before": "if (!enabled || !row || !controlled(row,at) || !meetsCurrentThreshold(countsFor(id,at)) || !currentEvidence(id,task,turn,at)) return false;",
+      "after": "if (!row || !controlled(row,at) || !meetsCurrentThreshold(countsFor(id,at)) || !currentEvidence(id,task,turn,at)) return false;"
     },
     {
       "id": "M_PACE_NOT_PERSISTED",

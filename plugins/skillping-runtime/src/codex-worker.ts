@@ -19,6 +19,8 @@ export type CodexWorkerOptions = {
   /** Model of the user's turn that started the work; Codex's default when absent. */
   model?: string;
   timeoutMs?: number;
+  /** Aborting kills the call at once (a clear or a detection switch-off must not wait for it). */
+  signal?: AbortSignal;
   startWorker: <T>(work: () => Promise<T>) => Promise<T>;
   workerCancelled: () => Promise<boolean>;
 };
@@ -30,7 +32,10 @@ export async function runCodexWorker(options: CodexWorkerOptions): Promise<unkno
   let child: ChildProcess | undefined;
   let watcher: FSWatcher | undefined;
   let completed: Promise<void> | undefined;
+  const abort = () => child?.kill("SIGKILL");
+  options.signal?.addEventListener("abort", abort, { once: true });
   try {
+    if (options.signal?.aborted) throw new Error("worker_cancelled");
     await options.startWorker(async () => {
       await mkdir(options.dataDir, { recursive: true });
       // The clear-data protocol removes leftover worker directories by this prefix.
@@ -52,7 +57,7 @@ export async function runCodexWorker(options: CodexWorkerOptions): Promise<unkno
         child!.stdin?.on("error", reject);
         child!.stdout?.on("error", reject);
         child!.stderr?.on("error", reject);
-        child!.on("close", (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error("worker_failed")); });
+        child!.on("close", (code) => { clearTimeout(timer); code === 0 && !options.signal?.aborted ? resolve() : reject(new Error("worker_failed")); });
         for (const stream of [child!.stdout, child!.stderr]) stream?.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
           if (bytes > MAX_STREAM_BYTES) { child?.kill("SIGKILL"); reject(new Error("worker_output_too_large")); }
@@ -67,6 +72,7 @@ export async function runCodexWorker(options: CodexWorkerOptions): Promise<unkno
           .finally(() => { checkingCancellation = false; });
       });
       watcher.on("error", () => {});
+      if (options.signal?.aborted) child.kill("SIGKILL");
       child.stdin?.end(options.prompt);
     });
     await completed!;
@@ -74,6 +80,7 @@ export async function runCodexWorker(options: CodexWorkerOptions): Promise<unkno
     if (Buffer.byteLength(output) > MAX_ANSWER_BYTES) throw new Error("worker_output_too_large");
     return JSON.parse(output) as unknown;
   } finally {
+    options.signal?.removeEventListener("abort", abort);
     watcher?.close();
     child?.kill("SIGKILL");
     child?.stdin?.destroy(); child?.stdout?.destroy(); child?.stderr?.destroy();

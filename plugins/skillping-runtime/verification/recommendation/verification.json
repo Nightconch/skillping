@@ -1,11 +1,11 @@
 {
-  "sync_commit": "343a9e4b9695f222e8b76427b2d8b28760402f75",
+  "sync_commit": "57fbb0c515a110dc60fbf19de5a89a0292a8e179",
   "sources": {
-    "src/storage.ts": "e188024d12c8499371c516547e2cb5d30c05615a8d8294828196a7e6b20e947c",
-    "src/engine.ts": "15b06d7363b1558d20f04e8d3ea223c55f8f8b2cb15bce654d9adc870bd6249d",
-    "src/domain.ts": "9c511c4fe87932f5358b5301b10c9932d23eb2da4f6a150c8da926aa7b78144e",
-    "src/config.ts": "6d25abdfc38e4b951edbb362f4089006e22fe5cb040b0c726bf48940db1e7c78",
-    "src/mcp/server.ts": "891943851b9267f4cb5e0aa2f2acf49de8c7c958016e2ed736c3b22ca385cb1b",
+    "src/storage.ts": "25399ee303d8ae083c1bbcd4c1512c6619324441f29aa725dd5875a18cf0d1d7",
+    "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
+    "src/domain.ts": "3fc15d344a40f27b52918077d1fa190144f8bf5d8d991e99c2568bd395040401",
+    "src/config.ts": "6ce7c2c815e864ba7b0b81ac5eb3612484b0a3eafb8b5c938d2b7df88e7f1cd1",
+    "src/mcp/server.ts": "9014e19bd8a8a5a1608f43dc24e66c254c8e7ff6471e7fbed91e03998f09df58",
     "package-lock.json": "b17ee1494a9e3d60729d1dc441e14a562866adbb42feb0328a26c2cd69b6d5d2"
   },
   "rules": {
@@ -21,8 +21,8 @@
     },
     "FINAL_ELIGIBILITY": {
       "source": "src/storage.ts",
-      "anchor": "const eligible = finallyEligible(row, value.cwd, value.finishedAt, () => value.dispatchEnabled)",
-      "promise": "Success requires live controls, scope, threshold, current-turn evidence and the frozen prototype."
+      "anchor": "const eligible = finallyEligible(row, value.finishedAt, () => value.dispatchEnabled)",
+      "promise": "Success requires live controls, threshold, current-turn evidence and the frozen group card."
     },
     "WEB_EXPIRY": {
       "source": "src/storage.ts",
