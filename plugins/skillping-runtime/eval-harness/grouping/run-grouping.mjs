@@ -7,7 +7,8 @@
 //
 // --heavy replaces the personas with the merged heavy users of heavy.mjs (H1-H3).
 // Strategies s3w7 and s3w7c regroup a 7-day window (s3w7c also shows cards of groups without a
-// record in that window).
+// record in that window); records the regroup leaves out keep their group. The *plain variants
+// drop such records, as the first 7-day runs did.
 //
 // Per turn the recorder (one model call) writes a summary, keywords and an intake decision; it is
 // shared by all strategies of the same run (r1, r2; the shuffled run reuses r1 because the recorder
@@ -35,7 +36,7 @@ const { values: options } = parseArgs({ options: {
   intakes: { type: "string", default: "gold,model" },
   runs: { type: "string", default: "r1,r2,shuf" },
   concurrency: { type: "string", default: "20" },
-  model: { type: "string", default: "gpt-6.2-astra" },
+  model: { type: "string", default: "gpt-6.1-terra" },
   effort: { type: "string", default: "medium" },
   "max-turns": { type: "string" },
   heavy: { type: "boolean", default: false }
@@ -61,7 +62,8 @@ const personas = (options.heavy
 const FACTORIES = {
   s1: () => fullList({ keywords: false }), s1kw: () => fullList({ keywords: true }),
   s2: () => shortlist({ keywords: false }), s2kw: () => shortlist({ keywords: true }),
-  s3: () => dailyRegroup(), s3w7: () => dailyRegroup({ windowDays: 7 }), s3w7c: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir })
+  s3: () => dailyRegroup(), s3w7: () => dailyRegroup({ windowDays: 7, keepUngrouped: true }), s3w7c: () => dailyRegroup({ windowDays: 7, cards: true, keepUngrouped: true }),
+  s3w7plain: () => dailyRegroup({ windowDays: 7 }), s3w7cplain: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir })
 };
 const strategies = options.strategies.split(","), intakes = options.intakes.split(","), runs = options.runs.split(",");
 await mkdir(outDir, { recursive: true });
@@ -102,7 +104,7 @@ await Promise.all(jobs.map(async ({ strategy, intake, run, persona }) => {
     const recorderCalls = turns.map(t => recorder.get(t.turn_id).meta);
     const score = scoreRun({ persona, turns, result, recorderCalls });
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, JSON.stringify({ strategy, intake, run, persona: id, score, steps: result.steps, records: result.records }, null, 1));
+    await writeFile(file, JSON.stringify({ strategy, intake, run, persona: id, model: options.model, score, steps: result.steps, records: result.records }, null, 1));
     finished.push({ strategy, intake, run, id, score });
     await say(`${tag} ${id} done in ${Math.round((Date.now() - started) / 1000)}s, ${result.calls.length} calls, F1 ${score.grouping.all.among_recorded.bcubed_f1}`);
   } catch (error) {

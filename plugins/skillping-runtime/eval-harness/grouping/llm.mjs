@@ -7,6 +7,9 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 const CALL_TIMEOUT_MS = 8 * 60 * 1000;
+// The first bake-off cached answers by run tag and prompt only; that model keeps those keys, every
+// other model gets its own cache namespace so one persona run never mixes models.
+const LEGACY_CACHE_MODEL = "gpt-6.2-astra";
 
 const SYSTEM = [
   "You are a component inside an offline evaluation. Do not run commands, read files or use tools.",
@@ -72,8 +75,10 @@ export async function createModel({ workDir, model, effort, concurrency }) {
    * kind: call class for cost reporting; tag: run identity (cache namespace); phase: "turn" | "periodic".
    * Returns { value, meta } where meta has tokens and wall time (zero-cost cache hits keep the original meta).
    */
-  async function call({ tag, kind, phase, prompt, validate, sanitize, log }) {
-    const key = createHash("sha256").update(`${tag}\0${prompt}`).digest("hex").slice(0, 32);
+  /** sharedCache: reuse an answer cached under the legacy keys (finished recorder passes). */
+  async function call({ tag, kind, phase, prompt, validate, sanitize, log, sharedCache = false }) {
+    const namespace = sharedCache || model === LEGACY_CACHE_MODEL ? "" : `${model}\0`;
+    const key = createHash("sha256").update(`${namespace}${tag}\0${prompt}`).digest("hex").slice(0, 32);
     const file = path.join(workDir, "cache", `${key}.json`);
     if (existsSync(file)) {
       const saved = JSON.parse(await readFile(file, "utf8"));
@@ -102,7 +107,7 @@ export async function createModel({ workDir, model, effort, concurrency }) {
         if (invalidAnswers >= 4 && sanitize) { value = sanitize(lastValue); } else continue;
       }
       const meta = {
-        kind, phase, wall_ms, attempts: attempt, sanitized: invalidAnswers >= 4 || undefined, prompt_chars: prompt.length,
+        kind, phase, model, wall_ms, attempts: attempt, sanitized: invalidAnswers >= 4 || undefined, prompt_chars: prompt.length,
         input_tokens: result.usage?.input_tokens ?? 0, cached_input_tokens: result.usage?.cached_input_tokens ?? 0,
         output_tokens: result.usage?.output_tokens ?? 0, reasoning_output_tokens: result.usage?.reasoning_output_tokens ?? 0
       };
