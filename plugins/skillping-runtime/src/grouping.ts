@@ -29,9 +29,9 @@ export const GROUPING_RULES = [
   "One-time tasks that are unlikely to recur may stay alone."
 ].join("\n");
 
-export const summaryText = (summary: WorkSummary) =>
-  `${summary.goal}. Method: ${summary.method}. Output: ${summary.output}.${summary.conditions ? ` Needs: ${summary.conditions}.` : ""}`
-    .replaceAll(/\.\./gu, ".");
+const sentence = (value: string) => /[.!?。！？]$/u.test(value.trim()) ? value.trim() : `${value.trim()}.`;
+export const summaryText = (summary: WorkSummary) => [summary.goal, summary.method && `Method: ${summary.method}`,
+  summary.output && `Output: ${summary.output}`, summary.conditions && `Needs: ${summary.conditions}`].filter(Boolean).map(sentence).join(" ");
 
 export const recordLine = (record: GroupRecord) => `R${record.id} (${record.day}, chat ${record.chat}): ${summaryText(record.summary)}`;
 

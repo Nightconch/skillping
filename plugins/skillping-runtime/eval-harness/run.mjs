@@ -14,7 +14,7 @@ import { parseArgs } from "node:util";
 import { loadPool } from "./pool.mjs";
 import { replayPersona } from "./replay.mjs";
 import { scorePersona, aggregate } from "./score.mjs";
-import { HEAVY_USERS, mergePersonas } from "./grouping/heavy.mjs";
+import { HEAVY_USERS, mergePersonas, resolveSources } from "./grouping/heavy.mjs";
 
 const { values: options } = parseArgs({ options: {
   eval: { type: "string", default: "../skillping-eval" },
@@ -75,7 +75,7 @@ const personas = options["persona-file"]
   ? [JSON.parse(await readFile(options["persona-file"], "utf8"))]
   : options.heavy
     ? await loadPersonas(evalDir).then(all => Object.entries(HEAVY_USERS).map(([id, sources]) =>
-        mergePersonas(id, sources.map(source => all.find(p => p.persona.id === source)))).filter(p => !filter || filter.includes(p.persona.id)))
+        mergePersonas(id, resolveSources(sources, new Map(all.map(p => [p.persona.id, p]))))).filter(p => !filter || filter.includes(p.persona.id)))
     : await loadPersonas(evalDir, filter);
 const skillPool = { ...loadPool(path.join(evalDir, "skill-pool")), dir: path.join(evalDir, "skill-pool") };
 const defaults = await codexDefaults();

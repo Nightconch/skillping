@@ -5,7 +5,11 @@
 //        [--personas P01,P06] [--strategies s1,s1kw,s2,s2kw,s3,s4] [--intakes gold,model]
 //        [--runs r1,r2,shuf] [--concurrency 20] [--model M] [--effort E] [--max-turns N] [--heavy]
 //
-// --heavy replaces the personas with the merged heavy users of heavy.mjs (H1-H3).
+// --heavy replaces the personas with the merged heavy users of heavy.mjs (H1-H3); --heavier with
+// the 8x and 16x users (X8A, X8B, X16). --recorder-from <dir> reads saved recorder answers
+// (<dir>/<persona>.json, as written under recorder/<run>/) instead of calling the recorder; a
+// shifted copy's turn reuses its original's answer. Strategies s3ship, s3ship100, s3ship250 and
+// s3shipnone run the shipped regroup (dist/grouping.js) with record caps 150, 100, 250 and none.
 // Strategies s3w7 and s3w7c regroup a 7-day window (s3w7c also shows cards of groups without a
 // record in that window); records the regroup leaves out keep their group. The *plain variants
 // drop such records, as the first 7-day runs did.
@@ -23,9 +27,10 @@ import { createModel, appendJsonl } from "./llm.mjs";
 import { scheduleTurns } from "./common.mjs";
 import { recordPersona } from "./recorder.mjs";
 import { simulate } from "./sim.mjs";
-import { fullList, shortlist, dailyRegroup, skillUse } from "./strategies.mjs";
+import { fullList, shortlist, dailyRegroup, skillUse, shippedRegroup } from "./strategies.mjs";
 import { scoreRun, aggregateRun } from "./gscore.mjs";
-import { HEAVY_USERS, mergePersonas } from "./heavy.mjs";
+import { COPY_SUFFIX, HEAVIER_USERS, HEAVY_USERS, mergePersonas, resolveSources } from "./heavy.mjs";
+import * as grouping from "../../dist/grouping.js";
 
 const { values: options } = parseArgs({ options: {
   eval: { type: "string", default: "../skillping-eval" },
@@ -39,7 +44,9 @@ const { values: options } = parseArgs({ options: {
   model: { type: "string", default: "gpt-6.1-terra" },
   effort: { type: "string", default: "medium" },
   "max-turns": { type: "string" },
-  heavy: { type: "boolean", default: false }
+  heavy: { type: "boolean", default: false },
+  heavier: { type: "boolean", default: false },
+  "recorder-from": { type: "string" }
 } });
 if (!options.out) throw new Error("--out is required");
 
@@ -56,14 +63,17 @@ for (const half of ["astra", "neon"]) {
   for (const file of (await readdir(dir)).filter(name => name.endsWith(".json")).sort()) loaded.push(JSON.parse(await readFile(path.join(dir, file), "utf8")));
 }
 const byPersonaId = new Map(loaded.map(p => [p.persona.id, p]));
-const personas = (options.heavy
-  ? Object.entries(HEAVY_USERS).map(([id, sources]) => mergePersonas(id, sources.map(source => byPersonaId.get(source))))
+const merged = options.heavier ? HEAVIER_USERS : options.heavy ? HEAVY_USERS : null;
+const personas = (merged
+  ? Object.entries(merged).map(([id, sources]) => mergePersonas(id, resolveSources(sources, byPersonaId)))
   : loaded).filter(persona => !filter || filter.includes(persona.persona.id));
 const FACTORIES = {
   s1: () => fullList({ keywords: false }), s1kw: () => fullList({ keywords: true }),
   s2: () => shortlist({ keywords: false }), s2kw: () => shortlist({ keywords: true }),
   s3: () => dailyRegroup(), s3w7: () => dailyRegroup({ windowDays: 7, keepUngrouped: true }), s3w7c: () => dailyRegroup({ windowDays: 7, cards: true, keepUngrouped: true }),
-  s3w7plain: () => dailyRegroup({ windowDays: 7 }), s3w7cplain: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir })
+  s3w7plain: () => dailyRegroup({ windowDays: 7 }), s3w7cplain: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir }),
+  s3ship: () => shippedRegroup({ grouping }), s3ship100: () => shippedRegroup({ grouping, cap: 100 }),
+  s3ship250: () => shippedRegroup({ grouping, cap: 250 }), s3shipnone: () => shippedRegroup({ grouping, cap: Infinity })
 };
 const strategies = options.strategies.split(","), intakes = options.intakes.split(","), runs = options.runs.split(",");
 await mkdir(outDir, { recursive: true });
@@ -74,13 +84,27 @@ const say = async line => { const stamped = `${new Date().toISOString()} ${line}
 const maxTurns = options["max-turns"] ? Number(options["max-turns"]) : Infinity;
 const turnsFor = (persona, run) => scheduleTurns(persona, { shuffleSeed: run === "shuf" ? SHUFFLE_SEED : null }).slice(0, maxTurns);
 
+const savedAnswers = new Map();
+async function savedRecorder(persona, turns) {
+  const dir = path.resolve(options["recorder-from"]);
+  if (!savedAnswers.size) for (const file of (await readdir(dir)).filter(name => name.endsWith(".json"))) {
+    for (const [turnId, answer] of Object.entries(JSON.parse(await readFile(path.join(dir, file), "utf8")))) savedAnswers.set(turnId, answer);
+  }
+  return new Map(turns.map(turn => {
+    const answer = savedAnswers.get(turn.turn_id) ?? savedAnswers.get(turn.turn_id.replace(COPY_SUFFIX, ""));
+    if (!answer) throw new Error(`no saved recorder answer for ${turn.turn_id}`);
+    return [turn.turn_id, answer];
+  }));
+}
+
 // Recorder passes, one per independent run.
 const recorderRuns = [...new Set(runs.map(run => run === "shuf" ? "r1" : run))];
 const recorders = new Map();
 await Promise.all(recorderRuns.flatMap(run => personas.map(async persona => {
   const calls = [];
   const log = meta => { if (!meta.cached_replay && !meta.failed_attempt) calls.push(meta); return appendJsonl(callLog, { tag: `rec-${run}`, persona: persona.persona.id, ...meta }); };
-  const result = await recordPersona({ persona, turns: turnsFor(persona, run), model, tag: `rec-${run}`, log });
+  const result = options["recorder-from"] ? await savedRecorder(persona, turnsFor(persona, run))
+    : await recordPersona({ persona, turns: turnsFor(persona, run), model, tag: `rec-${run}`, log });
   recorders.set(`${run}\0${persona.persona.id}`, result);
   await mkdir(path.join(outDir, "recorder", run), { recursive: true });
   await writeFile(path.join(outDir, "recorder", run, `${persona.persona.id}.json`), JSON.stringify(Object.fromEntries(result), null, 1));

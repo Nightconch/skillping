@@ -56,23 +56,23 @@ test("install entry configures the real Runtime and preserves existing data", as
     assert.equal(configure(dir, ` ${KEY}\r\n`).status, 0);
     let config = await readConfig(dir);
     assert.deepEqual(config.decision_model, { enabled: true, allow_external: true, provider: "sqwish",
-      model: "kettei-fat", api_key: KEY, precheck_timeout_ms: 5000, match_timeout_ms: 5000,
-      existence: { threshold: 0.5 }, matching: { threshold: 0.5 } });
+      model: "kettei-fat", api_key: KEY, precheck_timeout_ms: 5000,
+      existence: { threshold: 0.5 } });
     assert.equal(config.decision_revision, 1);
     assert.ok(!(await readdir(dir)).includes("scout.sqlite"));
     assert.ok(!(await readdir(dir)).includes("key.dpapi"));
     config.recommendation_pace = "cautious";
     config.detection_enabled = false;
     config.unrelated_setting = { retained: true };
-    Object.assign(config.decision_model, { precheck_timeout_ms: 2200, match_timeout_ms: 8700,
-      existence: { threshold: 0.72 }, matching: null });
+    Object.assign(config.decision_model, { precheck_timeout_ms: 2200,
+      existence: { threshold: 0.72 } });
     await writeFile(path.join(dir, "config.json"), JSON.stringify(config));
     await writeFile(path.join(dir, "scout.sqlite"), "existing-records");
     await writeFile(path.join(dir, "key.dpapi"), "existing-data-key");
     assert.equal(configure(dir, `${KEY}-rotated`).status, 0);
     const rotated = await readConfig(dir);
     assert.deepEqual(rotated, { ...config, decision_revision: 2,
-      decision_model: { ...config.decision_model, api_key: `${KEY}-rotated`, matching: { threshold: 0.5 } } });
+      decision_model: { ...config.decision_model, api_key: `${KEY}-rotated` } });
     const bytes = await readFile(path.join(dir, "config.json"), "utf8");
     assert.equal(configure(dir, `${KEY}-rotated`).status, 0);
     assert.equal(await readFile(path.join(dir, "config.json"), "utf8"), bytes);

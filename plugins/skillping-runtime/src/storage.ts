@@ -466,11 +466,12 @@ export async function openStorage(options: { filename: string; now: () => number
       AND p.expires_at>? AND p.occurred_at>? AND p.occurred_at<=?`).get(id,task,turn,at,at-WORKFLOW_WINDOW_MS,at);
   const controlled = (row: WorkflowRow, at: number) => row.state === "active" && row.suppression === "none" &&
     row.recommendation_silenced_by === null && (row.cooldown_until === null || row.cooldown_until <= at);
-  const openDispatch = (id: number) => db.prepare("SELECT 1 FROM dispatches WHERE workflow_id=? AND state IN ('pending','blocked','dispatching')").get(id);
+  /** Queues a recommendation for the turn that brought a group to the pace; an unclaimed one already queued serves this turn. */
   const queue = (id: number, source: string, enabled: boolean, task: string, turn: string) => {
     const at=options.now(), row=workflowRow(id);
     if (!enabled || !row || !controlled(row,at) || !meetsCurrentThreshold(countsFor(id,at)) || !currentEvidence(id,task,turn,at)) return false;
-    if (openDispatch(id)) return false;
+    if (db.prepare("SELECT 1 FROM dispatches WHERE workflow_id=? AND state='dispatching'").get(id)) return false;
+    if (db.prepare("SELECT 1 FROM dispatches WHERE workflow_id=? AND state IN ('pending','blocked')").get(id)) return true;
     db.prepare(`INSERT INTO dispatches(workflow_id,triggered_codex_task_id,trigger_source,state,prompt_template_version,created_at)
       VALUES(?,?,?,'pending',1,?)`).run(id,task,source,at);
     return true;
@@ -479,7 +480,7 @@ export async function openStorage(options: { filename: string; now: () => number
   /** Active groups this record would bring to the pace threshold, as cards for the in-turn check. */
   const nearGroups = (task: string, at: number): GroupCard[] => {
     const rows = db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all() as WorkflowRow[];
-    return rows.filter(row => controlled(row, at) && !openDispatch(row.id)).flatMap(row => {
+    return rows.filter(row => controlled(row, at)).flatMap(row => {
       const members = membersFor(row.id, at);
       if (!members.length) return [];
       const tasks = new Set(members.map(member => member.codex_task_id));

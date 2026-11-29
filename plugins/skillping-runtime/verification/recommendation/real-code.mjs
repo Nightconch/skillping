@@ -12,13 +12,9 @@ const NOW = 1_792_454_400_000;
 const WINDOW = 30 * 86_400_000;
 const TIMEOUT = 600_000;
 const CWD = "E:/fixture/workspace";
-const prototype = {
-  core_goal: "Implement an approved change and verify the integrated result",
-  input_roles: ["Approved specification", "Runnable repository"],
-  output: "Verified implementation",
-  essential_steps: ["Inspect dependencies", "Implement the change", "Verify behavior"],
-  variable_slots: [], scope: "global"
-};
+const prototype = { name: "Implement approved changes", definition: "Implement an approved change and verify the integrated result" };
+const summary = { goal: "Implement an approved change and verify the integrated result", method: "Inspect dependencies, implement the change, verify behavior",
+  output: "Verified implementation", conditions: "Approved specification and runnable repository" };
 const controls = async () => ({ detectionEnabled: true, recommendationEnabled: true });
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -32,65 +28,43 @@ function check(rule, condition, message) {
 async function fixture(buildRoot, events, count = 1) {
   const root = await mkdtemp(path.join(tmpdir(), "skillping-recommendation-"));
   const load = file => import(pathToFileURL(path.join(buildRoot, "dist", file)));
-  const [{ openStorage }, { openConfigStore }, { createScoutEngine, releaseIdleStorage }, { createHandlers }] = await Promise.all([
+  const [{ openStorage, localDay }, { openConfigStore }, { createScoutEngine, releaseIdleStorage }, { createHandlers }] = await Promise.all([
     load("storage.js"), load("config.js"), load("engine.js"), load("mcp/server.js")
   ]);
   let now = NOW;
   let sequence = 0;
   const config = await openConfigStore(root, () => now);
-  await config.updateConfig(current => ({ ...current, intro_seen: true, recommendation_pace: "eager", decision_model: {
-    ...current.decision_model, enabled: true, allow_external: true, api_key: "isolated-fixture-key",
-    matching: { threshold: 0.8 }, existence: null
-  } }));
+  await config.updateConfig(current => ({ ...current, intro_seen: true, recommendation_pace: "eager" }));
   const filename = path.join(root, "scout.sqlite");
   const store = await openStorage({ filename, now: () => now, recommendationPace: () => "eager" });
   const db = new DatabaseSync(filename);
-  for (let i = 0; i < count; i++) db.prepare(`INSERT INTO workflows
-    (scope_kind,scope_value,state,prototype_json,prototype_version,representatives_json,last_seen_at,suppression,created_at,updated_at)
-    VALUES('global',NULL,'confirmed',?,3,'[]',?,'none',?,?)`).run(JSON.stringify(prototype), now, now, now);
+  for (let i = 0; i < count; i++) db.prepare(`INSERT INTO workflows (state,prototype_json,last_seen_at,suppression,created_at,updated_at)
+    VALUES('active',?,?,'none',?,?)`).run(JSON.stringify(prototype), now, now, now);
+  // No daily regroup runs inside a fixture day.
+  db.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('regroup_attempt_day',?)").run(localDay(now));
   const record = (task, turn) => ({
-    codex_task_id: task, turn_id: turn, message_id: "", source: "realtime", occurred_at: now,
-    expires_at: now + WINDOW, workspace_path: CWD,
-    prompt: `Implement independent work ${task} ${turn}`, recommendation_enabled: true,
-    observations: [{ relation: "new", confidence: "high", variable_slots: [],
-      fingerprint: { ...prototype }, capabilities: [{ ...prototype, confidence: "high" }] }]
+    codex_task_id: task, turn_id: turn, source: "realtime", occurred_at: now,
+    expires_at: now + WINDOW, workspace_path: CWD, prompt: `Implement independent work ${task} ${turn}`, summary
   });
+  // A record joins group 1 in its own turn, as the in-turn check does.
   const add = async (task = `task-${sequence}`, turn = `turn-${sequence++}`) => {
-    const plan = await store.prepareDecisionMatch(record(task, turn), controls);
-    assert.ok(plan, "FIXTURE: prepares current decision protocol");
-    const result = await store.finalizeDecisionMatch(plan.token,
-      { source: "decision_model", matchedWorkflowIds: [1], ...(count>1?{runnerUpWorkflowId:2}:{}) }, controls);
-    assert.ok(result && result !== "stale", "FIXTURE: applies current decision protocol");
-    if (result.review) {
-      const request=result.review.payload.requests[0];
-      for (const candidate of request.catalog.items) {
-        let cursor;
-        do {
-          const page=await store.getReviewEvidence({review_set_id:result.review.review_set_id,request_id:request.request_id,
-            workflow_id:candidate.workflow_id,...(cursor?{cursor}:{})},controls);
-          assert.equal(page.status,"ok","FIXTURE: final comparison evidence is readable");
-          cursor=page.next_cursor;
-        } while (cursor);
-      }
-      assert.equal(await store.resolveReview({...result.review.payload.review_call,review_set_id:result.review.review_set_id,
-        decisions:[{request_id:request.request_id,kind:"capability",review_reason:request.review_reason,
-          verdict:"same",selected_workflow_id:1}]},controls),true,"FIXTURE: final single attribution");
-    }
-    // Retained multi-linked evidence can still expose two pending workflows to one turn's claim race.
+    const result = await store.addRecord(record(task, turn), controls);
+    assert.ok(result?.created, "FIXTURE: record stored");
+    await store.assignToGroup({ recordId: result.record_id, workflowId: 1, codexTaskId: task, turnId: turn }, controls);
+    // Retained data can still expose two pending workflows to one turn's claim race.
     if (count>1) {
-      db.exec(`INSERT OR IGNORE INTO episode_workflows SELECT episode_id,2,observation_id,capability_json,relevance_order FROM episode_workflows WHERE workflow_id=1`);
-      db.exec(`INSERT INTO dispatches(workflow_id,triggered_by_episode_id,trigger_source,state,prompt_template_version,created_at)
-        SELECT 2,triggered_by_episode_id,trigger_source,'pending',prompt_template_version,created_at FROM dispatches
+      const prompt = Number(db.prepare(`INSERT INTO prompts (codex_task_id,turn_id,message_id,source,occurred_at,expires_at,workspace_path,body)
+        VALUES (?,?,'retained','realtime',?,?,?,'retained fixture')`).run(task, turn, now, now + WINDOW, CWD).lastInsertRowid);
+      db.prepare("INSERT INTO records (prompt_id,summary_json,workflow_id,created_at) VALUES (?,?,2,?)").run(prompt, JSON.stringify(summary), now);
+      db.exec(`INSERT INTO dispatches(workflow_id,triggered_codex_task_id,trigger_source,state,prompt_template_version,created_at)
+        SELECT 2,triggered_codex_task_id,trigger_source,'pending',prompt_template_version,created_at FROM dispatches
         WHERE workflow_id=1 AND state='pending' AND NOT EXISTS(SELECT 1 FROM dispatches WHERE workflow_id=2 AND state='pending')`);
     }
     return { task, turn };
   };
   for (let i = 0; i < 4; i++) await add();
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM dispatches WHERE state='pending'").get().n,count,"FIXTURE: race retains every eligible workflow");
-  const fetch = async (_url, init) => new Response(JSON.stringify({ model: "kettei-fat", version: "fixture-v1",
-    answers: Object.fromEntries(Object.keys(JSON.parse(init.body).questions).map(id => [id, { type: "noul", noul: 1 }])),
-    usage: { input_tokens: 10, output_tokens: 0, tokenizer: { name: "fixture", revision: "1" } },
-    timing_ms: { render: 1, score: 1, load: 0 } }));
+  const fetch = async () => assert.fail("FIXTURE: recommendation checks call no online model");
   const engine = await createScoutEngine({ pluginRoot: runtime, dataDir: root, now: () => now, spawnProcess: spawn, fetch });
   const handlers = createHandlers(engine);
   const extraStores = [];
@@ -107,16 +81,15 @@ async function fixture(buildRoot, events, count = 1) {
   };
   const packet = async (task = "current-task", turn = "current-turn") => {
     await handlers.stage_prompt({ session_id: task, turn_id: turn, prompt: `Implement independent work ${turn}`, cwd: CWD, model: "fixture-host" });
-    const result = await handlers.observe_turn({ phase: "extract", schema_version: 6, session_id: task, turn_id: turn,
-      disposition: "analyze", items: [{ core_goal: prototype.core_goal, input_roles: prototype.input_roles,
-        output: prototype.output, essential_steps: prototype.essential_steps,
-        scope_hint: "global", confidence: "high", capabilities: [{ ...prototype, confidence: "high" }] }] });
-    assert.equal(result.status, "accepted", "production v6 extraction accepted");
+    const check = await handlers.record_turn({ session_id: task, turn_id: turn, kind: "record", summary });
+    assert.equal(check.status, "check_required", "production record asks the in-turn check");
+    const result = await handlers.record_turn({ session_id: task, turn_id: turn, belongs_to: 1 });
+    assert.equal(result.status, "accepted", "production check answer accepted");
     assert.equal(typeof result.recommendation_instructions, "string", "production accepted result carries web packet");
     const value = JSON.parse(result.recommendation_instructions);
     assert.equal(value.finish_call.tool, "finish_recommendation");
     assert.match(value.finish_call.arguments.recommendation_id, /^[a-f0-9-]{36}$/u);
-    log(`observe_turn packet ${task}/${turn}`);
+    log(`record_turn packet ${task}/${turn}`);
     return { id: value.finish_call.arguments.recommendation_id, task, turn };
   };
   const finish = async (id, receipt) => {
@@ -212,7 +185,7 @@ const scenarios = {
       data.advance(WINDOW + 1);
       for (let i = 0; i < 4; i++) await data.add(`silenced-task-${i}`, `silenced-turn-${i}`);
       assert.equal(await data.claim("silenced-task-3", "silenced-turn-3"), undefined, "silence outlives cooldown and still allows new observations");
-      assert.ok(data.db.prepare("SELECT COUNT(*) AS n FROM episode_workflows").get().n >= 4);
+      assert.ok(data.db.prepare("SELECT COUNT(*) AS n FROM records WHERE workflow_id=1").get().n >= 4);
     });
   },
   async "expiry"(buildRoot, events) {
@@ -239,14 +212,12 @@ const scenarios = {
   },
   async "final-eligibility"(buildRoot, events) {
     const changes = {
-      evidence: data => data.db.prepare(`DELETE FROM episode_workflows WHERE observation_id IN
-        (SELECT o.id FROM observations o JOIN prompts p ON p.id=o.prompt_id WHERE p.codex_task_id='current-task')`).run(),
-      prototype: data => data.db.prepare("UPDATE workflows SET prototype_json=?").run(JSON.stringify({ ...prototype, output: "A materially different result" })),
-      threshold: data => data.db.prepare("DELETE FROM episode_workflows WHERE episode_id IN (SELECT id FROM episodes WHERE codex_task_id!='current-task')").run(),
-      scope: data => data.db.exec("UPDATE workflows SET scope_kind='project',scope_value='e:/other/project'"),
+      evidence: data => data.db.exec(`UPDATE records SET workflow_id=NULL WHERE prompt_id IN
+        (SELECT id FROM prompts WHERE codex_task_id='current-task')`),
+      prototype: data => data.db.prepare("UPDATE workflows SET prototype_json=?").run(JSON.stringify({ ...prototype, definition: "A materially different piece of work" })),
+      threshold: data => data.db.exec("UPDATE records SET workflow_id=NULL WHERE prompt_id IN (SELECT id FROM prompts WHERE codex_task_id!='current-task')"),
       suppression: data => data.db.exec("UPDATE workflows SET suppression='permanent'"),
       state: data => data.db.exec("UPDATE workflows SET state='invalidated'"),
-      version: data => data.db.exec("UPDATE workflows SET prototype_version=1"),
       cooldown: data => data.db.prepare("UPDATE workflows SET cooldown_until=?").run(data.now() + 1),
       silence: data => data.db.exec("UPDATE workflows SET recommendation_silenced_by='fixture:other'"),
       detection: data => data.config.updateConfig(current => ({ ...current, detection_enabled: false })),
