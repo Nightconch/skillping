@@ -5,16 +5,18 @@ import { PassThrough } from "node:stream";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import {
-  REGROUP_RECORD_CAP, carryOverIds, inheritedFrom, regroupPrompt, sanitizeRegroup, selectRegroupInput
-} from "../dist/grouping.js";
-import { localDay, openStorage } from "../dist/storage.js";
-import { openConfigStore } from "../dist/config.js";
-import { createScoutEngine, releaseIdleStorage, waitForBackgroundWork } from "../dist/engine.js";
-import { createHandlers, createMcpServer } from "../dist/mcp/server.js";
 
+// Assertion messages starting with GROUP_ name the rule verification/grouping mutates.
 const runtime = path.resolve(import.meta.dirname, "..");
+const dist = process.env.SKILLPING_GROUPING_DIST ?? path.join(runtime, "dist");
+const load = file => import(pathToFileURL(path.join(dist, file)));
+const { REGROUP_RECORD_CAP, carryOverIds, inheritedFrom, regroupPrompt, sanitizeRegroup, selectRegroupInput } = await load("grouping.js");
+const { localDay, openStorage } = await load("storage.js");
+const { openConfigStore } = await load("config.js");
+const { createScoutEngine, releaseIdleStorage, waitForBackgroundWork } = await load("engine.js");
+const { createHandlers, createMcpServer } = await load("mcp/server.js");
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 0, 10, 1, 0, 0);
 const WINDOW = 30 * DAY;
@@ -105,8 +107,8 @@ test("the regroup sees every record up to the cap, then the newest records plus 
   assert.equal(all.capped, false);
   assert.deepEqual(all.cards, []);
   const capped = selectRegroupInput(records, groups, 4);
-  assert.deepEqual(capped.records.map(record => record.id), [5, 6, 7, 8], "only the newest records are regrouped");
-  assert.deepEqual(capped.cards.map(item => item.id), [1], "a group whose records are all older appears as a card");
+  assert.deepEqual(capped.records.map(record => record.id), [5, 6, 7, 8], "GROUP_CAP: only the newest records are regrouped");
+  assert.deepEqual(capped.cards.map(item => item.id), [1], "GROUP_CAP: a group whose records are all older appears as a card");
   assert.match(regroupPrompt(capped, 30), /4 most recent records/);
   assert.match(regroupPrompt(capped, 30), /- G1 "group 1"/);
   assert.equal(REGROUP_RECORD_CAP, 150);
@@ -132,8 +134,11 @@ test("ids carry over by overlap, cards first, each old id once", () => {
     { card: null, name: "", definition: "", members: [6] },
     { card: 7, name: "", definition: "", members: [8] }
   ];
-  assert.deepEqual(carryOverIds(old, fresh), [1, null, 7]);
-  assert.deepEqual(carryOverIds(old, [{ card: null, name: "", definition: "", members: [4] }, { card: null, name: "", definition: "", members: [1, 2, 5] }]), [2, 1]);
+  assert.deepEqual(carryOverIds(old, fresh), [1, null, 7], "GROUP_CARRY: an old id is used once");
+  assert.deepEqual(carryOverIds(old, [{ card: null, name: "", definition: "", members: [4] }, { card: null, name: "", definition: "", members: [1, 2, 5] }]), [2, 1],
+    "GROUP_CARRY: each fresh group takes the id it shares most with");
+  assert.deepEqual(carryOverIds(new Map([[1, [1, 2, 3]]]), [{ card: null, name: "", definition: "", members: [1, 2] },
+    { card: null, name: "", definition: "", members: [3] }]), [1, null], "GROUP_CARRY: a split keeps the old id on one side only");
   assert.deepEqual(inheritedFrom(old, [1, 2]), [1], "a fresh group inherits from groups it holds at least half of");
   assert.deepEqual(inheritedFrom(old, [1, 2, 4]), [1, 2]);
   assert.deepEqual(inheritedFrom(old, [1, 4]).sort(), [2]);
@@ -185,9 +190,9 @@ test("a fresh group holding most of a suppressed group's records inherits its su
   await data.store.applyRegroup(snapshot, [{ card: null, name: "Merged", definition: "", members: [...s, ...other] }]);
   const row = data.db.prepare("SELECT * FROM workflows WHERE id=?").get(larger);
   assert.equal(data.membership()[s[0]], larger, "the merged group keeps the id it shares most records with");
-  assert.equal(row.suppression, "permanent");
-  assert.equal(row.suppression_reason, "covered");
-  assert.equal(row.recommendation_silenced_by, "owner/repo@skill");
+  assert.equal(row.suppression, "permanent", "GROUP_INHERIT: suppression follows the work");
+  assert.equal(row.suppression_reason, "covered", "GROUP_INHERIT: the suppression reason follows the work");
+  assert.equal(row.recommendation_silenced_by, "owner/repo@skill", "GROUP_INHERIT: a baseline silence follows the work");
 });
 
 test("invalidated groups keep their records and a recommendation in flight defers the regroup", async t => {
@@ -202,7 +207,8 @@ test("invalidated groups keep their records and a recommendation in flight defer
   const target = data.group("Busy");
   data.db.prepare(`INSERT INTO dispatches (workflow_id, trigger_source, state, prompt_template_version, created_at, claimed_at)
     VALUES (?, 'realtime', 'dispatching', 1, ?, ?)`).run(target, NOW, NOW);
-  assert.deepEqual(await data.store.applyRegroup(snapshot, [{ card: null, name: "x", definition: "", members: [fresh] }]), { status: "deferred" });
+  assert.deepEqual(await data.store.applyRegroup(snapshot, [{ card: null, name: "x", definition: "", members: [fresh] }]), { status: "deferred" },
+    "GROUP_DEFER: a recommendation in flight defers the regroup");
   assert.equal(data.membership()[fresh], null);
   assert.equal(await data.store.regroupDue(localDay(NOW)), true, "a deferred regroup can run again later the same day");
 });
@@ -274,7 +280,7 @@ test("a group one record short is checked in the turn and recommends in that sam
   const { turn } = await data.stage("task-c");
   await waitForBackgroundWork(data.engine);
   const check = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, kind: "record", summary: summary() });
-  assert.equal(check.status, "check_required");
+  assert.equal(check.status, "check_required", "GROUP_NEAR: a group one record short is checked in the turn");
   assert.match(check.instructions, /- G1 "Sales export cleaning" \(2 records\)/);
   const wrong = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, belongs_to: 99 });
   assert.equal(wrong.code, "UNKNOWN_GROUP");
@@ -306,17 +312,17 @@ test("a wrong id is a correctable error, and summaries keep the work but not pri
   const data = await engineFixture(t, fakeCodex({ answer: everyRecordOneGroup }));
   const { turn } = await data.stage("chat-1", "Screen these résumés for the backend role against our hiring rubric");
   const swapped = await data.handlers.record_turn({ session_id: turn, turn_id: "chat-1", kind: "skip" });
-  assert.equal(swapped.status, "invalid");
+  assert.equal(swapped.status, "invalid", "GROUP_WRONG_ID: a wrong id is not silently ignored");
   assert.equal(swapped.code, "UNKNOWN_TURN");
   assert.equal(swapped.retry_allowed, true);
   assert.match(swapped.instructions, new RegExp(`session_id="chat-1" turn_id="${turn}"`));
   const contact = await data.handlers.record_turn({ session_id: "chat-1", turn_id: turn, kind: "record",
     summary: { ...summary("Screen résumés for an engineering role"), conditions: "Send the shortlist to jane.doe@example.com" } });
-  assert.equal(contact.code, "PRIVATE_DETAIL");
+  assert.equal(contact.code, "PRIVATE_DETAIL", "GROUP_PRIVACY: a contact detail is rejected");
   const kept = await data.handlers.record_turn({ session_id: "chat-1", turn_id: turn, kind: "record",
     summary: { goal: "Screen résumés for an engineering role", method: "Score each candidate against a hiring rubric and rank them",
       output: "Ranked shortlist with reasons", conditions: "Role requirements and rubric" } });
-  assert.equal(kept.status, "accepted", "work about people is recorded without their details");
+  assert.equal(kept.status, "accepted", "GROUP_PRIVACY: work about people is recorded without their details");
   const { turn: quoted } = await data.stage("chat-2", "Please normalise the quarterly revenue workbook and flag the missing invoices");
   const excerpt = await data.handlers.record_turn({ session_id: "chat-2", turn_id: quoted, kind: "record",
     summary: { ...summary(), goal: "Please normalise the quarterly revenue workbook and flag the missing invoices" } });
@@ -371,7 +377,8 @@ test("a version 6 database migrates its observations into records and keeps grou
   cleanups.push(async () => db.close());
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, 7);
   const records = db.prepare("SELECT r.workflow_id, r.summary_json, p.turn_id FROM records r JOIN prompts p ON p.id=r.prompt_id ORDER BY p.id").all();
-  assert.deepEqual(records.map(row => [row.turn_id, row.workflow_id]), [["turn-1", 4], ["turn-2", 4], ["turn-3", 7]]);
+  assert.deepEqual(records.map(row => [row.turn_id, row.workflow_id]), [["turn-1", 4], ["turn-2", 4], ["turn-3", 7]],
+    "GROUP_MIGRATION: migrated records keep their groups");
   assert.deepEqual(JSON.parse(records[0].summary_json), { goal: "Clean a sales export", method: "Deduplicate rows", output: "Workbook", conditions: "Inputs: Monthly export" });
   const workflows = Object.fromEntries(db.prepare("SELECT * FROM workflows").all().map(row => [row.id, row]));
   assert.equal(workflows[4].state, "active");

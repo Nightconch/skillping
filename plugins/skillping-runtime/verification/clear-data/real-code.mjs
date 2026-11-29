@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +16,7 @@ const workRoot = await realpath(path.join(here, ".work"));
 assert.ok(!path.relative(workRoot, buildRoot).startsWith("..") && buildRoot !== workRoot, "FIXTURE: isolated build path");
 const configModule = path.join(buildRoot, "dist/config.js");
 const { openConfigStore } = await import(pathToFileURL(configModule).href);
-const { createScoutEngine, releaseIdleStorage } = await import(pathToFileURL(path.join(buildRoot, "dist/engine.js")).href);
+const { createScoutEngine, releaseIdleStorage, waitForBackgroundWork } = await import(pathToFileURL(path.join(buildRoot, "dist/engine.js")).href);
 const { openStorage } = await import(pathToFileURL(path.join(buildRoot, "dist/storage.js")).href);
 const scenario = process.argv[3];
 const events = [];
@@ -30,7 +32,7 @@ function invariant(rule, condition, observed) {
   }
 }
 
-async function fixture({ settings = false, fetch } = {}) {
+async function fixture({ settings = false, fetch, spawnProcess = spawn } = {}) {
   const root = await mkdtemp(path.join(buildRoot, "data-"));
   let clock = NOW;
   const now = () => clock;
@@ -42,7 +44,7 @@ async function fixture({ settings = false, fetch } = {}) {
   const store = await openStorage({ filename: path.join(root, "scout.sqlite"), now });
   store.close();
   await writeFile(path.join(root, "key.dpapi"), "local-data-key-sentinel");
-  const engine = await createScoutEngine({ pluginRoot: runtime, dataDir: root, now, spawnProcess: spawn,
+  const engine = await createScoutEngine({ pluginRoot: runtime, dataDir: root, now, spawnProcess,
     fetch: fetch ?? (async () => { throw new Error("FIXTURE: network not allowed"); }) });
   record("fixture-created", { generation: config.readConfig().data_generation });
   return { root, config, engine, now, setNow: value => { clock = value; } };
@@ -215,45 +217,47 @@ async function nativeGate() {
 }
 
 async function lateResponse() {
+  // The daily regroup is one background Codex call; a clear while it runs must stop it and keep its answer out.
   const started = Promise.withResolvers();
   const release = Promise.withResolvers();
-  let signal, batches=0;
-  const data = await fixture({ fetch: async (_url, init) => {
-    signal = init.signal;
-    batches++;
-    if (batches===2) { started.resolve();await release.promise; }
-    return new Response(JSON.stringify({ model: "kettei-fat", answers:Object.fromEntries(
-      Object.keys(JSON.parse(init.body).questions).map(id=>[id,{type:"noul",noul:1}])) }));
-  } });
+  let killed = false, answered = false;
+  const fakeCodex = (_command, args) => {
+    const child = new EventEmitter();
+    child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    child.kill = () => { if (!killed) { killed = true; child.emit("close", null); } };
+    let prompt = "";
+    child.stdin.on("data", chunk => { prompt += chunk; });
+    child.stdin.on("finish", async () => {
+      started.resolve();
+      await release.promise;
+      if (killed) return;
+      await writeFile(args[args.indexOf("--output-last-message") + 1], JSON.stringify({ groups: [{ card: null, name: "late", definition: "",
+        members: [...prompt.matchAll(/^R(\d+) /gmu)].map(match => `R${match[1]}`) }] }));
+      answered = true;
+      child.emit("close", 0);
+    });
+    return child;
+  };
+  const data = await fixture({ spawnProcess: fakeCodex });
+  const summary = { goal: "Implement an approved design", method: "Inspect dependencies, implement, verify behavior", output: "Working implementation", conditions: "" };
   try {
-    const prototype = { core_goal: "Implement an approved specification and its dependent work items",
-      input_roles: ["Approved specification", "Dependent work items", "Runnable repository"],
-      output: "Integrated implementation and verification evidence", essential_steps: ["Resolve dependencies", "Implement isolated tasks", "Integrate changes", "Test and review"],
-      variable_slots: [], scope: "global" };
-    const db = new DatabaseSync(path.join(data.root, "scout.sqlite"));
-    for(let i=0;i<7;i++) db.prepare(`INSERT INTO workflows(scope_kind,scope_value,state,prototype_json,prototype_version,representatives_json,last_seen_at,suppression,created_at,updated_at)
-      VALUES('global',NULL,'confirmed',?,3,'[]',?,'none',?,?)`).run(JSON.stringify(prototype), NOW, NOW, NOW);
-    db.close();
-    await data.config.updateConfig(current => ({ ...current, decision_model: { ...current.decision_model, enabled: true,
-      allow_external: true, existence: null, matching: { threshold: 0.5 } } }));
+    for (let i = 0; i < 2; i++) {
+      await data.engine.stagePrompt({ session_id: `session-${i}`, turn_id: `turn-${i}`, prompt: `Implement the approved design ${i} and verify the code.`, cwd: runtime, model: "fixture" });
+      await data.engine.recordTurn({ session_id: `session-${i}`, turn_id: `turn-${i}`, kind: "record", summary });
+    }
+    data.setNow(NOW + 86_400_000);
     await data.engine.stagePrompt({ session_id: "session-A", turn_id: "late", prompt: "Implement the approved design and verify the resulting code.", cwd: runtime, model: "fixture" });
-    const extraction = data.engine.observeTurn({ phase: "extract", schema_version: 6, session_id: "session-A", turn_id: "late", disposition: "analyze", items: [{
-      core_goal: "Deliver the approved change", input_roles: ["Approved design"], output: "Working implementation",
-      essential_steps: ["Inspect dependencies", "Implement the design", "Verify behavior"], scope_hint: "global", confidence: "high",
-      capabilities: [{ ...prototype, confidence: "high" }]
-    }] });
     await started.promise;
-    invariant("NO_STALE_WRITE",batches===2,{case:"second-matching-batch-in-flight",batches});
-    record("second-matching-batch-in-flight");
-    const result = await clear(data);
+    record("regroup-in-flight");
+    const result = await Promise.race([clear(data), new Promise(resolve => setTimeout(() => resolve({ status: "timeout" }), 20_000))]);
     release.resolve();
-    const late = await extraction;
+    await waitForBackgroundWork(data.engine);
     const fresh = await openStorage({ filename: path.join(data.root, "scout.sqlite"), now: data.now });
     const counts = await fresh.getStatusCounts();
     fresh.close();
-    invariant("NO_STALE_WRITE", result.status === "ok" && signal.aborted && late.status === "ignored" && counts.episodes === 0,
-      { case: "late-matching-response", clearStatus: result.status, aborted: signal.aborted, responseStatus: late.status, episodes: counts.episodes });
-  } finally { release.resolve(); await releaseIdleStorage(data.engine); }
+    invariant("NO_STALE_WRITE", result.status === "ok" && killed && !answered && counts.records === 0 && counts.groups === 0,
+      { case: "late-regroup-answer", clearStatus: result.status, killed, answered, records: counts.records, groups: counts.groups });
+  } finally { release.resolve(); await waitForBackgroundWork(data.engine).catch(() => {}); await releaseIdleStorage(data.engine); }
 }
 
 try {

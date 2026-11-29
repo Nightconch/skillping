@@ -1,0 +1,79 @@
+{
+  "sync_commit": "57fbb0c515a110dc60fbf19de5a89a0292a8e179",
+  "sync_note": "",
+  "source_hash_format": "sha256-utf8-lf",
+  "sources": {
+    "src/grouping.ts": "ef5489106de7b829a66765a21134b86fe6d3a9b9e3b3d8dce20eb4cb64e2b722",
+    "src/storage.ts": "25399ee303d8ae083c1bbcd4c1512c6619324441f29aa725dd5875a18cf0d1d7",
+    "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
+    "src/privacy.ts": "7c9213b0221ba10f6b7d100bbf724d117449e18ba37dbb9cb5a0162f08876a74",
+    "src/domain.ts": "3fc15d344a40f27b52918077d1fa190144f8bf5d8d991e99c2568bd395040401",
+    "package-lock.json": "b17ee1494a9e3d60729d1dc441e14a562866adbb42feb0328a26c2cd69b6d5d2"
+  },
+  "mutations": [
+    {
+      "id": "M_CAP_IGNORED",
+      "rule": "GROUP_CAP",
+      "test": "the regroup sees every record up to the cap",
+      "source": "src/grouping.ts",
+      "before": "  if (records.length <= cap) return { records, cards: [], capped: false };",
+      "after": "  if (records.length <= cap || records.length > 0) return { records, cards: [], capped: false };"
+    },
+    {
+      "id": "M_CARRY_TWICE",
+      "rule": "GROUP_CARRY",
+      "test": "ids carry over by overlap",
+      "source": "src/grouping.ts",
+      "before": "  for (const claim of claims) if (ids[claim.index] === null && !taken.has(claim.id)) { ids[claim.index] = claim.id; taken.add(claim.id); }",
+      "after": "  for (const claim of claims) if (ids[claim.index] === null) { ids[claim.index] = claim.id; taken.add(claim.id); }"
+    },
+    {
+      "id": "M_INHERIT_NONE",
+      "rule": "GROUP_INHERIT",
+      "test": "a fresh group holding most of a suppressed group",
+      "source": "src/storage.ts",
+      "before": "      for (const sourceId of inheritedFrom(snapshot.membership, group.members)) {",
+      "after": "      for (const sourceId of [] as number[]) {"
+    },
+    {
+      "id": "M_DEFER_IGNORED",
+      "rule": "GROUP_DEFER",
+      "test": "a recommendation in flight defers the regroup",
+      "source": "src/storage.ts",
+      "before": "    if (db.prepare(\"SELECT 1 FROM dispatches WHERE state='dispatching'\").get()) {",
+      "after": "    if (db.prepare(\"SELECT 1 FROM dispatches WHERE 0\").get()) {"
+    },
+    {
+      "id": "M_NEAR_COUNT",
+      "rule": "GROUP_NEAR",
+      "test": "a group one record short is checked in the turn",
+      "source": "src/storage.ts",
+      "before": "meetsCurrentThreshold({ episode_count: members.length + 1, task_count: tasks.size + Number(!tasks.has(task)) })",
+      "after": "meetsCurrentThreshold({ episode_count: members.length, task_count: tasks.size + Number(!tasks.has(task)) })"
+    },
+    {
+      "id": "M_WRONG_ID_SILENT",
+      "rule": "GROUP_WRONG_ID",
+      "test": "a wrong id is a correctable error",
+      "source": "src/engine.ts",
+      "before": "      if (staged.size === 0) return { status: \"ignored\" };",
+      "after": "      return { status: \"ignored\" };"
+    },
+    {
+      "id": "M_PRIVATE_EMAIL",
+      "rule": "GROUP_PRIVACY",
+      "test": "a wrong id is a correctable error",
+      "source": "src/privacy.ts",
+      "before": "  /[\\w.+-]+@[\\w-]+\\.[\\w.-]+/u,",
+      "after": "  /(?!)/u,"
+    },
+    {
+      "id": "M_MIGRATION_DROPS_GROUPS",
+      "rule": "GROUP_MIGRATION",
+      "test": "a version 6 database migrates",
+      "source": "src/storage.ts",
+      "before": "    const workflowId = row.workflow_id === null || !workflowIds.has(Number(row.workflow_id)) ? null : Number(row.workflow_id);",
+      "after": "    const workflowId = null;"
+    }
+  ]
+}

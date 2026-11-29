@@ -570,6 +570,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       if (field === "detection_enabled") {
         for (const key of [...staged.keys()]) discard(key);
         turnReceipts.clear();
+        regroupController?.abort();
       }
       try {
         await cancelOpenDispatches();
@@ -651,13 +652,15 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     if (operations.regroup || operations.history || operations.blocked || operations.clearing) return;
     const generation = dataGeneration;
     const day = localDay(deps.now());
+    const controller = new AbortController();
+    regroupController = controller;
     const job = (async () => {
       try {
         const store = await getStorage();
         if (!await store.regroupDue(day)) return;
         const snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
         if (!snapshot) return;
-        const answer = await runCodexWorker({ dataDir: deps.dataDir, spawnProcess: deps.spawnProcess, model,
+        const answer = await runCodexWorker({ dataDir: deps.dataDir, spawnProcess: deps.spawnProcess, model, signal: controller.signal,
           prompt: regroupPrompt(snapshot.input, RECOMMENDATION_WINDOW_DAYS), schema: REGROUP_OUTPUT_SCHEMA,
           startWorker: work => withDataGeneration(generation, work),
           workerCancelled: async () => {
@@ -670,7 +673,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
         });
         await recordSuccess("grouping", generation);
       } catch (error) {
-        if (error === dataOperationCancelled) return;
+        if (error === dataOperationCancelled || controller.signal.aborted) return;
         await recordHealthFailure("grouping", "GROUPING_ERROR", generation);
       }
     })();
@@ -852,7 +855,9 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
 
   let confirmation: { sessionId: string; token: string; expiresAt: number; generation: number;
     dataGeneration: number; clearPending: boolean } | undefined;
+  let regroupController: AbortController | undefined;
   function invalidateState() {
+    regroupController?.abort();
     for (const key of staged.keys()) discard(key);
     turnReceipts.clear();
     skippedTurns.clear();
