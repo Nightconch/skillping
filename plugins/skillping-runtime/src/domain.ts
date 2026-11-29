@@ -60,9 +60,9 @@ export const finishRecommendationSchema = z.discriminatedUnion("status", [
   }),
   z.strictObject({
     recommendation_id: z.uuid().describe("Copy the UUID from recommendation_instructions.finish_call.arguments."),
-    status: z.literal("no_improvement").describe("Only after complete bounded discovery and comparison: an actually applied core-task Skill satisfies the frozen capability and no candidate adds a concrete improvement. Permanently stops automatic recommendations for this capability and scope; never use for failed, incomplete or uncertain checks."),
+    status: z.literal("no_improvement").describe("Only after complete bounded discovery and comparison: a Skill actually applied to the core of this work covers it and no candidate adds a concrete improvement. Permanently stops automatic recommendations for this work; never use for failed, incomplete or uncertain checks."),
     baseline_skill: z.string().max(160).regex(/^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?|[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*)$/)
-      .describe("Required only for no_improvement: exact Skill name, plugin-qualified name, or observed owner/repo@skill actually applied to the core task. Installed, read, promised or auxiliary-only use is insufficient. No paths, source bodies or usage telemetry."),
+      .describe("Required only for no_improvement: exact Skill name, plugin-qualified name, or observed owner/repo@skill actually applied to the core task. No paths or source bodies."),
   }),
 ]);
 export type FinishRecommendationInput = z.infer<typeof finishRecommendationSchema>;

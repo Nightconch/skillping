@@ -1,7 +1,7 @@
 // Runs the real SkillPing MCP server in-process (same tools, schemas and handlers as the shipped
 // server) and exposes it over localhost HTTP so a stdio proxy launched by Codex can reach it.
 // Keeping one engine per persona preserves the in-memory staging that real Codex keeps between
-// the UserPromptSubmit hook and the model's observe_turn call.
+// the UserPromptSubmit hook and the model's record_turn call.
 import http from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";

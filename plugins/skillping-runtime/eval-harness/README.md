@@ -16,13 +16,15 @@ Options: `--eval <dir>` (default `../skillping-eval`), `--concurrency K`,
 `--first-run K` (to add runs to an existing results dir), `--max-turns N`, `--pace` (scoring and
 Runtime pace, default `balanced`), `--sqwish` (needs `SKILLPING_SQWISH_API_KEY`),
 `--model`/`--effort` (default: the user's Codex config), `--persona-file` (one extra persona,
-e.g. `fixtures/smoke-persona.json`). `SKILLPING_EVAL_PROXY` sets the HTTP proxy Codex uses
+e.g. `fixtures/smoke-persona.json`), `--heavy` (the merged 4x heavy users H1–H3 of
+`grouping/heavy.mjs` instead of the personas). `SKILLPING_EVAL_PROXY` sets the HTTP proxy Codex uses
 (default `http://127.0.0.1:7890`).
 
 Output: `run-<k>/<persona>.json` (scores plus per-turn outcomes), `overall.json` (all runs in the
 directory, plus run-to-run spread), `raw/run-<k>/<persona>/turns.jsonl` (every Codex event, tool
-call and result, Skills CLI call and final answer) and `database.json` (the Runtime's
-observations, Workflows and dispatches).
+call and result, Skills CLI call and final answer), `background.jsonl` (each background Codex call
+the Runtime made itself, such as the daily regroup, with tokens and wall time) and `database.json`
+(the Runtime's records or observations, Workflows and dispatches).
 
 ## How a turn runs
 
@@ -52,7 +54,10 @@ observations, Workflows and dispatches).
   searches only the 225 pool Skills and also matches body text. `use` returns no supporting files.
 - `CODEX_HOME` is isolated: no personal AGENTS.md, other plugins, MCP servers or Skills; only
   SkillPing's two Skills. Hook trust is bypassed by flag and SkillPing tools are auto-approved.
-- Time is simulated; the Runtime's own timers (staging expiry, 30-day window) run on that clock.
+- Time is simulated; the Runtime's own timers (staging expiry, 30-day window, the once-a-day
+  regroup) run on that clock. Background calls run concurrently with the next turns, as they would
+  for a real user. After the last turn the clock moves to the next morning and one control prompt
+  starts the last day's regroup, so the final groups include every day.
 
 ## Scoring
 
@@ -67,8 +72,10 @@ observations, Workflows and dispatches).
 - Recommendation: anchor and gold (grade 1 or 2) Skills in the first shown top 3, hard negatives
   ever shown, silence for `recurring_no_skill` groups, recommendations per 100 turns.
 - Cost: tokens and wall time per turn class (not staged, extract only, review, recommendation),
-  time split by stage from tool-call timestamps, and tool calls. Codex does not report model
-  requests per turn, so `estimated_model_requests` is tool calls plus one per turn.
+  time split by stage from tool-call timestamps, and tool calls; background calls separately.
+  Codex does not report model requests per turn, so `estimated_model_requests` is tool calls plus
+  one per turn plus the background calls. Replays of the shipped version before 2026-11-30
+  (observe_turn) and of the current one (record_turn) score with the same code.
 
 ## Grouping-only bake-off
 
@@ -77,6 +84,10 @@ through a post-turn recorder (one `codex exec` call: intake decision, summary, c
 seeing earlier turns of the same chat), then a strategy keeps groups: `s1` full-list
 assign-or-create, `s2` FTS5 shortlist plus judge and weekly review, `s3` daily 30-day regrouping
 plus an in-turn near-threshold check, `s4` per-Skill-use counting; `kw` variants add the keywords.
+`s3ship` runs the shipped regroup (`dist/grouping.js`: prompt, record cap, cards, id carry-over);
+`s3ship100`, `s3ship250` and `s3shipnone` change the cap to 100, 250 or none. `--heavy` uses the
+4x users, `--heavier` the 8x and 16x users (X8A, X8B, X16), and `--recorder-from <dir>` reuses
+saved recorder answers so only the grouping is called.
 
 ```sh
 npm run build

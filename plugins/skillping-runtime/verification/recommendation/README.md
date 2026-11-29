@@ -10,7 +10,7 @@ rtk proxy node plugins/skillping-runtime/verification/recommendation/run.mjs
 
 ## 生产调用路径
 
-当前 MCP 的 `observe_turn` 使用提取 v6 和复核 v3。`createHandlers.observe_turn` 在 accepted 后调用 `engine.claimDispatch(stop_hook_active=false)`，由后者调用 `storage.claimDispatch(recommendation="web")`。推荐包放在该次工具结果的 `recommendation_instructions`，通过公开的 `finish_recommendation` 完成。
+当前 MCP 的 `record_turn` 记录每轮工作。`createHandlers.record_turn` 在 accepted 后调用 `engine.claimDispatch(stop_hook_active=false)`，由后者调用 `storage.claimDispatch(recommendation="web")`。推荐包放在该次工具结果的 `recommendation_instructions`，通过公开的 `finish_recommendation` 完成。
 
 公开 MCP 工具 `claim_dispatch` 是 Stop 清理入口。它强制 `stop_hook_active=true`，中断未完成的 web 请求并返回空对象。把这个公开工具当作主动领取入口，会测到已经退役的运输方式。本验证保持现行契约。
 
@@ -27,7 +27,7 @@ stateDiagram-v2
     dispatching --> dispatched: accepted no_improvement，原子写零计数回执和 baseline silence
     dispatching --> failed: accepted unavailable，记录具体失败原因
     dispatching --> failed: Stop 或请求年龄大于等于 10 分钟
-    dispatching --> cancelled: 当前证据、原型、门槛、作用域或开关已不允许
+    dispatching --> cancelled: 当前证据、组卡片、门槛或开关已不允许
     dispatched --> dispatched: 重复和迟到完成返回 ignored
     failed --> failed: 重复和迟到完成返回 ignored
     cancelled --> cancelled: 重复和迟到完成返回 ignored
@@ -96,3 +96,7 @@ Web 超时从 `claimed_at` 开始，年龄等于 600,000ms 已过期。它不会
 `turn-receipt` 场景不再调用已禁用的多 ID 匹配结果。夹具先走合法的单一归属终审，再明确构造历史遗留的多关联证据和待领取项，保留同轮两个合格 Workflow 的竞争前提。额外断言确保竞争前有两个 pending，两个独立进程的屏障和 `ONE_CLAIM_PER_TURN` 断言保持原义。其他场景仍使用单一当前工作归属。
 
 源指纹更新依据上述调用核对和夹具修订。`sync_commit` 记录基准，`sync_note` 说明尚未提交差异；完整入口仍要求所有源码变体成功编译并命中指定业务断言。
+
+## 每日归类的源码同步（2026-11-30）
+
+推荐资格、轮次凭据、10 分钟有效期、冷却和基线静默的代码不变。夹具改为用 `addRecord` 和 `assignToGroup` 让记录在当轮归入第一组，生产入口改为 `record_turn` 的记录和临界核对答复。Workflow 不再有原型版本和项目作用域，"原型"现在是组卡片（名称和定义），领取时冻结、完成时比较的仍是它，`final-eligibility` 场景去掉了 scope 和 version 两种变化。`FINAL_ELIGIBILITY` 的锚点随 `finallyEligible` 的新参数更新。

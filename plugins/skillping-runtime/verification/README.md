@@ -14,7 +14,8 @@ All writes, clear operations, credentials, and injected errors use new fixture d
 | --- | --- |
 | [Configuration writes](config-write/README.md) | Controlled Windows sharing denial, transient and permanent rename failures, and compiling retry removal. A separate command repeats the original independent-process updates. |
 | [Web recommendations](recommendation/README.md) | Current accepted observation, claim and finish behavior, SQLite receipts and suppression, bounded state exploration, and compiling source errors. |
-| [Counting](counting/README.md) | Episode and task thresholds, rolling time boundaries, deduplication, scopes, controls, and compiling source errors. |
+| [Counting](counting/README.md) | Record and task thresholds, rolling time boundaries, deduplication, cross-project counting, controls, and compiling source errors. |
+| [Grouping](grouping/README.md) | Daily regroup input and record cap, id carry-over, restrictions following the work, deferral, the in-turn check, correctable ids, private details, the version 6 migration, and compiling source errors. |
 | [Clear data](clear-data/README.md) | Pinned TLC model, actual-code cases, and compiling source errors. Windows x64 and Node 24+ are required for its pinned portable toolchain. |
 
 Reports and copied builds stay in each check's ignored `.work` directory. A successful process exit is necessary, but inspect the report to distinguish a business failure from an infrastructure failure. A deliberately broken copy is evidence of check sensitivity, not evidence of that defect in the current product.

@@ -136,7 +136,7 @@ export function createMcpServer(engine: ScoutEngine) {
   });
 
   server.registerTool("stage_prompt", {
-    description: "Hook-only UserPromptSubmit boundary. The host supplies session_id, turn_id, prompt, cwd and model as strings. Do not call manually or invent host values; use observe_turn with the IDs supplied by the Hook.",
+    description: "Hook-only UserPromptSubmit boundary. The host supplies session_id, turn_id, prompt, cwd and model as strings. Do not call manually or invent host values; record_turn uses the IDs supplied by the Hook.",
     inputSchema: stagePromptSchema
   }, async (input) => toMcpResult(await handlers.stage_prompt(input)));
 
