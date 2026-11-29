@@ -255,7 +255,7 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
       const events = [];
       let usage = null, finalText = "", threadId = thread;
       const skillsBefore = existsSync(skillsLog) ? (await readFile(skillsLog, "utf8")).length : 0;
-      const exit = await runCodex({ args, cwd: workspace, env, onEvent: (event, at) => {
+      const onEvent = (event, at) => {
         if (event.type === "thread.started") threadId = event.thread_id;
         if (event.type === "turn.completed") usage = event.usage;
         if (event.type === "item.completed") {
@@ -267,7 +267,15 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
           else if (item.type === "error") { if (!/bypass-hook-trust/u.test(item.message)) events.push({ type: "error", at_ms, message: item.message }); }
           else events.push({ type: item.type, at_ms });
         }
-      } });
+      };
+      let exit = await runCodex({ args, cwd: workspace, env, onEvent });
+      // A turn that failed before the model did anything (network timeout at Codex startup) is a
+      // harness failure, not a SkillPing result: retry it once.
+      if (exit.code !== 0 && !finalText && current.toolCalls.every(call => call.name === "stage_prompt")) {
+        events.push({ type: "harness_retry", at_ms: Math.round(performance.now() - current.startedAt), stderr: exit.stderr.slice(-300) });
+        current.toolCalls.length = 0;
+        exit = await runCodex({ args: threadId && !thread ? ["exec", "resume", ...common, threadId, turn.text] : args, cwd: workspace, env, onEvent });
+      }
       if (threadId) threads.set(turn.chat_id, threadId);
       const skillsText = existsSync(skillsLog) ? (await readFile(skillsLog, "utf8")).slice(skillsBefore) : "";
       const skillCalls = skillsText.split("\n").filter(Boolean).map(line => JSON.parse(line));
