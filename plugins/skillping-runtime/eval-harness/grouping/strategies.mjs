@@ -205,14 +205,18 @@ export function shortlist({ keywords }) {
   };
 }
 
-/** Strategy 3: daily whole-window regrouping, plus an in-turn check for groups one record short. */
-export function dailyRegroup() {
+/**
+ * Strategy 3: daily regrouping of the last `windowDays` days, plus an in-turn check for groups one
+ * record short. With `cards`, the regroup also sees groups that have no record in the regroup window
+ * (but one inside the counting window) and may attach new records to them.
+ */
+export function dailyRegroup({ windowDays = PACE.window_days, cards = false } = {}) {
   let groups = new Map(); // id -> { id, name, definition, members }
   let next = 1;
   const today = [];
   const keyOf = id => { for (const group of groups.values()) if (group.members.includes(id)) return group.id; return null; };
   return {
-    name: "s3-daily",
+    name: `s3-daily-${windowDays}d${cards ? "-cards" : ""}`,
     async onRecord(record, ctx) {
       today.push(record.id);
       const near = [...groups.values()].filter(group => !ctx.isShown(group.id) &&
@@ -232,19 +236,31 @@ export function dailyRegroup() {
     async endOfDay(day, ctx) {
       if (!today.length) return;
       today.length = 0;
-      const window = [...ctx.records.values()].filter(record => record.day > day - PACE.window_days);
+      const window = [...ctx.records.values()].filter(record => record.day > day - windowDays);
       const windowIds = new Set(window.map(r => r.id));
+      const shownCards = cards ? [...groups.values()].filter(group => !group.members.some(id => windowIds.has(id)) &&
+        group.members.some(id => ctx.records.get(id).day > day - PACE.window_days)) : [];
+      const cardIds = new Set(shownCards.map(g => g.id));
+      const span = `${windowDays} days`;
       // Regroup the window from scratch (no anchoring on yesterday's groups); ids carry over in code.
       const prompt = [
-        "You group one person's repeated work with their coding agent. Below are all records of the last 30 days; each record is one independent piece of work. Group them.",
+        `You group one person's repeated work with their coding agent. Below are all records of the last ${span}; each record is one independent piece of work. Group them.`,
         GROUPING_RULES,
         "A record may stay ungrouped. Every record appears in at most one group.",
+        shownCards.length ? `Earlier groups with no record in these ${span} (set "card" to an earlier group's id when one of your groups is the same work, so it continues that group):\n${shownCards.map(group => groupCard(group, ctx.records, { keywords: false, examples: 2 })).join("\n")}` : "",
         `Records:\n${window.map(record => recordLine(record, { keywords: false })).join("\n")}`,
-        "Answer JSON: {\"groups\": [{\"name\": \"...\", \"definition\": \"what the group includes and what it does not\", \"members\": [\"R..\"]}]}"
-      ].join("\n\n");
+        shownCards.length
+          ? "Answer JSON: {\"groups\": [{\"card\": \"earlier group id or null\", \"name\": \"...\", \"definition\": \"what the group includes and what it does not\", \"members\": [\"R..\"]}]}"
+          : "Answer JSON: {\"groups\": [{\"name\": \"...\", \"definition\": \"what the group includes and what it does not\", \"members\": [\"R..\"]}]}"
+      ].filter(Boolean).join("\n\n");
       const validate = value => {
         if (!Array.isArray(value.groups)) return "groups list required";
-        const seen = new Set();
+        const seen = new Set(), cardsUsed = new Set();
+        for (const group of value.groups) {
+          if (group.card && !cardIds.has(group.card)) return `card must be null or one of ${[...cardIds].join(", ")}`;
+          if (group.card && cardsUsed.has(group.card)) return `card ${group.card} used twice`;
+          if (group.card) cardsUsed.add(group.card);
+        }
         for (const group of value.groups) for (const id of group.members ?? []) {
           if (!windowIds.has(id)) return `unknown record ${id}`;
           if (seen.has(id)) return `record ${id} appears twice`;
@@ -252,7 +268,7 @@ export function dailyRegroup() {
         }
         return null;
       };
-      const { value } = await ctx.call("daily_regroup", "periodic", prompt, validate);
+      const { value } = await ctx.call("daily_regroup", "periodic", prompt, validate, undefined, { window_records: window.length, cards: shownCards.length });
       const updated = new Map();
       // Records outside the window keep their last group.
       for (const group of groups.values()) {
@@ -270,6 +286,7 @@ export function dailyRegroup() {
       });
       claims.sort((a, b) => b.shared - a.shared);
       const idOf = new Map(), taken = new Set();
+      fresh.forEach((group, index) => { if (group.card && cardIds.has(group.card) && !taken.has(group.card)) { idOf.set(index, group.card); taken.add(group.card); } });
       for (const claim of claims) if (!idOf.has(claim.index) && !taken.has(claim.id)) { idOf.set(claim.index, claim.id); taken.add(claim.id); }
       fresh.forEach((group, index) => {
         const id = idOf.get(index) ?? `G${next++}`;

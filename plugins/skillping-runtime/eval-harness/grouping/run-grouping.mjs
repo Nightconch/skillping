@@ -3,7 +3,11 @@
 //
 //   node eval-harness/grouping/run-grouping.mjs --out <dir>
 //        [--personas P01,P06] [--strategies s1,s1kw,s2,s2kw,s3,s4] [--intakes gold,model]
-//        [--runs r1,r2,shuf] [--concurrency 20] [--model M] [--effort E] [--max-turns N]
+//        [--runs r1,r2,shuf] [--concurrency 20] [--model M] [--effort E] [--max-turns N] [--heavy]
+//
+// --heavy replaces the personas with the merged heavy users of heavy.mjs (H1-H3).
+// Strategies s3w7 and s3w7c regroup a 7-day window (s3w7c also shows cards of groups without a
+// record in that window).
 //
 // Per turn the recorder (one model call) writes a summary, keywords and an intake decision; it is
 // shared by all strategies of the same run (r1, r2; the shuffled run reuses r1 because the recorder
@@ -20,6 +24,7 @@ import { recordPersona } from "./recorder.mjs";
 import { simulate } from "./sim.mjs";
 import { fullList, shortlist, dailyRegroup, skillUse } from "./strategies.mjs";
 import { scoreRun, aggregateRun } from "./gscore.mjs";
+import { HEAVY_USERS, mergePersonas } from "./heavy.mjs";
 
 const { values: options } = parseArgs({ options: {
   eval: { type: "string", default: "../skillping-eval" },
@@ -32,7 +37,8 @@ const { values: options } = parseArgs({ options: {
   concurrency: { type: "string", default: "20" },
   model: { type: "string", default: "gpt-6.2-astra" },
   effort: { type: "string", default: "medium" },
-  "max-turns": { type: "string" }
+  "max-turns": { type: "string" },
+  heavy: { type: "boolean", default: false }
 } });
 if (!options.out) throw new Error("--out is required");
 
@@ -43,18 +49,19 @@ const workDir = path.resolve(options.work ?? path.join(outDir, ".work"));
 const poolDir = path.join(evalDir, "skill-pool");
 const pool = loadPool(poolDir);
 const filter = options.personas?.split(",");
-const personas = [];
+const loaded = [];
 for (const half of ["astra", "neon"]) {
   const dir = path.join(evalDir, half, "personas");
-  for (const file of (await readdir(dir)).filter(name => name.endsWith(".json")).sort()) {
-    const persona = JSON.parse(await readFile(path.join(dir, file), "utf8"));
-    if (!filter || filter.includes(persona.persona.id)) personas.push(persona);
-  }
+  for (const file of (await readdir(dir)).filter(name => name.endsWith(".json")).sort()) loaded.push(JSON.parse(await readFile(path.join(dir, file), "utf8")));
 }
+const byPersonaId = new Map(loaded.map(p => [p.persona.id, p]));
+const personas = (options.heavy
+  ? Object.entries(HEAVY_USERS).map(([id, sources]) => mergePersonas(id, sources.map(source => byPersonaId.get(source))))
+  : loaded).filter(persona => !filter || filter.includes(persona.persona.id));
 const FACTORIES = {
   s1: () => fullList({ keywords: false }), s1kw: () => fullList({ keywords: true }),
   s2: () => shortlist({ keywords: false }), s2kw: () => shortlist({ keywords: true }),
-  s3: () => dailyRegroup(), s4: () => skillUse({ pool, poolDir })
+  s3: () => dailyRegroup(), s3w7: () => dailyRegroup({ windowDays: 7 }), s3w7c: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir })
 };
 const strategies = options.strategies.split(","), intakes = options.intakes.split(","), runs = options.runs.split(",");
 await mkdir(outDir, { recursive: true });
