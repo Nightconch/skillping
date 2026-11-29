@@ -174,7 +174,7 @@ export function resolveRecommendation(row, pool, inspected) {
   return inspectedMatch?.id ?? null;
 }
 
-export async function replayPersona(persona, { outDir, workDir, model, effort, sqwishKey, maxTurns, pool, pace = "balanced", log = () => {} }) {
+export async function replayPersona(persona, { outDir, workDir, model, effort, sqwishKey, maxTurns, pool, pace = "balanced", regroupBeforeDay = false, log = () => {} }) {
   await mkdir(outDir, { recursive: true });
   await mkdir(workDir, { recursive: true });
   const dataDir = path.join(workDir, "data");
@@ -234,6 +234,13 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
   const results = [];
   try {
     for (const [index, turn] of turns.entries()) {
+      // --regroup-before-day: the day's regroup finishes before its first turn records, as when a
+      // real first task of the day outlasts the background call.
+      if (regroupBeforeDay && turn.day !== turns[index - 1]?.day) {
+        clock.jumpTo(turn.simulatedAt - 60_000);
+        await engine.stagePrompt({ session_id: "eval-day-start", turn_id: `day-${turn.day}`, prompt: "查看状态", cwd: workDir, model });
+        await waitForBackgroundWork(engine);
+      }
       clock.jumpTo(turn.simulatedAt);
       const workspace = path.join(workDir, "workspaces", turn.workspace ? `ws-${persona.persona.id}-${Buffer.from(turn.workspace).toString("hex").slice(0, 16)}` : "no-project");
       await mkdir(workspace, { recursive: true });
