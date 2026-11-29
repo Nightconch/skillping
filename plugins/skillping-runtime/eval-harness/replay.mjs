@@ -271,9 +271,10 @@ export async function replayPersona(persona, { outDir, workDir, model, effort, s
       let exit = await runCodex({ args, cwd: workspace, env, onEvent });
       // A turn that failed before the model did anything (network timeout at Codex startup) is a
       // harness failure, not a SkillPing result: retry it once.
-      if (exit.code !== 0 && !finalText && current.toolCalls.every(call => call.name === "stage_prompt")) {
+      for (let retry = 1; retry <= 3 && exit.code !== 0 && !finalText && current.toolCalls.every(call => call.name === "stage_prompt"); retry++) {
         events.push({ type: "harness_retry", at_ms: Math.round(performance.now() - current.startedAt), stderr: exit.stderr.slice(-300) });
         current.toolCalls.length = 0;
+        await new Promise(resolve => setTimeout(resolve, 30_000 * retry));
         exit = await runCodex({ args: threadId && !thread ? ["exec", "resume", ...common, threadId, turn.text] : args, cwd: workspace, env, onEvent });
       }
       if (threadId) threads.set(turn.chat_id, threadId);
