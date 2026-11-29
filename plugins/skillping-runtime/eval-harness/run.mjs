@@ -31,6 +31,7 @@ const { values: options } = parseArgs({ options: {
   pace: { type: "string", default: "balanced" },
   "persona-file": { type: "string" },
   heavy: { type: "boolean", default: false },
+  "regroup-before-day": { type: "boolean", default: false },
   "score-only": { type: "boolean", default: false }
 } });
 if (!options.out) throw new Error("--out is required");
@@ -87,7 +88,7 @@ await mkdir(outDir, { recursive: true });
 const progress = path.join(outDir, "progress.log");
 const log = line => { const stamped = `${new Date().toISOString()} ${line}`; console.log(stamped); return writeFile(progress, `${stamped}\n`, { flag: "a" }); };
 
-const settings = { model, effort, pace: options.pace, sqwish: Boolean(sqwishKey), runs, personas: personas.map(p => p.persona.id),
+const settings = { model, effort, pace: options.pace, sqwish: Boolean(sqwishKey), runs, regroup_before_day: options["regroup-before-day"], personas: personas.map(p => p.persona.id),
   max_turns: options["max-turns"] ? Number(options["max-turns"]) : null, started_at: new Date().toISOString() };
 const tasks = [];
 const firstRun = Number(options["first-run"]);
@@ -104,7 +105,8 @@ for (let run = firstRun; run < firstRun + runs; run++) for (const persona of per
     const startedAt = Date.now();
     await log(`start ${id} run ${run}`);
     replay = await replayPersona(persona, { outDir: rawDir, workDir: path.join(workRoot, `run-${run}`, id), model, effort,
-      sqwishKey, maxTurns: settings.max_turns ?? undefined, pool: skillPool, pace: options.pace, log });
+      sqwishKey, maxTurns: settings.max_turns ?? undefined, pool: skillPool, pace: options.pace,
+      regroupBeforeDay: options["regroup-before-day"], log });
     await log(`done ${id} run ${run} in ${Math.round((Date.now() - startedAt) / 60000)} min`);
   }
   const score = scorePersona(persona, replay, { pace: options.pace });
