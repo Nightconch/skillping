@@ -12,8 +12,11 @@ export function turnOutcomes(replay) {
   const outcomes = replay.turns.map(record => {
     const stage = record.tool_calls.find(call => call.name === "stage_prompt");
     const staged = Boolean(stage?.result?.hookSpecificOutput?.additionalContext);
-    const extracts = record.tool_calls.filter(call => call.name === "observe_turn" && call.arguments?.phase === "extract");
-    const reviews = record.tool_calls.filter(call => call.name === "observe_turn" && call.arguments?.phase === "review");
+    // Shipped before 2026-11-30: observe_turn extract/review. Since then: record_turn (kind), then an optional belongs_to check.
+    const extracts = record.tool_calls.filter(call => (call.name === "observe_turn" && call.arguments?.phase === "extract") ||
+      (call.name === "record_turn" && call.arguments?.kind !== undefined));
+    const reviews = record.tool_calls.filter(call => (call.name === "observe_turn" && call.arguments?.phase === "review") ||
+      (call.name === "record_turn" && call.arguments?.belongs_to !== undefined));
     const evidence = record.tool_calls.filter(call => call.name === "get_review_evidence");
     const recommendationCall = record.tool_calls.find(call => call.result?.recommendation_instructions);
     const finish = record.tool_calls.filter(call => call.name === "finish_recommendation");
@@ -21,7 +24,7 @@ export function turnOutcomes(replay) {
     const outcome = {
       turn_id: record.turn_id, chat_id: record.chat_id, day: record.day, label: record.label,
       staged, extract_calls: extracts.length, review_calls: reviews.length, evidence_calls: evidence.length,
-      disposition: extracts.at(-1)?.arguments?.disposition ?? null,
+      disposition: extracts.at(-1)?.arguments?.disposition ?? extracts.at(-1)?.arguments?.kind ?? null,
       recommendation_requested: Boolean(recommendationCall),
       finish: finish.map(call => ({ status: call.arguments?.status, count: call.arguments?.recommendation_count ?? null,
         result: call.result?.status ?? null })),
@@ -240,8 +243,10 @@ function costScore(replay, outcomes) {
       : "extract_only";
     add(stage, record);
     const calls = record.tool_calls;
-    const lastExtract = calls.filter(call => call.name === "observe_turn" && call.arguments?.phase === "extract").at(-1);
-    const lastReview = calls.filter(call => call.name === "get_review_evidence" || (call.name === "observe_turn" && call.arguments?.phase === "review")).at(-1);
+    const lastExtract = calls.filter(call => (call.name === "observe_turn" && call.arguments?.phase === "extract") ||
+      (call.name === "record_turn" && call.arguments?.kind !== undefined)).at(-1);
+    const lastReview = calls.filter(call => call.name === "get_review_evidence" || (call.name === "observe_turn" && call.arguments?.phase === "review") ||
+      (call.name === "record_turn" && call.arguments?.belongs_to !== undefined)).at(-1);
     const recommendationAt = calls.find(call => call.result?.recommendation_instructions)?.at_ms;
     const finishAt = calls.filter(call => call.name === "finish_recommendation").at(-1)?.at_ms;
     if (lastExtract) timeSplit.intake_ms += lastExtract.at_ms;
@@ -252,8 +257,16 @@ function costScore(replay, outcomes) {
     for (const [key, value] of Object.entries(entry)) sum[key] = (sum[key] ?? 0) + value;
     return sum;
   }, {});
-  return { turns: replay.turns.length, totals, stages, time_split: timeSplit,
-    estimated_model_requests: (totals.tool_calls ?? 0) + replay.turns.length };
+  // Background calls the Runtime made itself (daily regroup), outside any turn.
+  const background = (replay.background ?? []).reduce((sum, call) => {
+    sum.calls++;
+    sum.failed += call.exit === 0 ? 0 : 1;
+    sum.wall_ms += call.wall_ms ?? 0;
+    for (const key of ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"]) sum[key] += call.usage?.[key] ?? 0;
+    return sum;
+  }, { calls: 0, failed: 0, wall_ms: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0 });
+  return { turns: replay.turns.length, totals, stages, time_split: timeSplit, background,
+    estimated_model_requests: (totals.tool_calls ?? 0) + replay.turns.length + background.calls };
 }
 
 export function scorePersona(persona, replay, { pace = "balanced" } = {}) {
@@ -298,6 +311,10 @@ export function aggregate(scored, settings) {
       const target = stages[stage] ??= {};
       for (const [key, value] of Object.entries(entry)) target[key] = (target[key] ?? 0) + value;
     }
+    const background = items.reduce((total, item) => {
+      for (const [key, value] of Object.entries(item.score.cost.background ?? {})) total[key] = (total[key] ?? 0) + value;
+      return total;
+    }, {});
     const timeSplit = items.reduce((total, item) => {
       for (const [key, value] of Object.entries(item.score.cost.time_split)) total[key] = (total[key] ?? 0) + value;
       return total;
@@ -345,7 +362,8 @@ export function aggregate(scored, settings) {
         totals: cost,
         per_100_turns: Object.fromEntries(Object.entries(cost).map(([key, value]) => [key, per100(value)])),
         stages, time_split_ms: timeSplit,
-        estimated_model_requests: (cost.tool_calls ?? 0) + turns
+        background, background_per_100_turns: Object.fromEntries(Object.entries(background).map(([key, value]) => [key, per100(value)])),
+        estimated_model_requests: (cost.tool_calls ?? 0) + turns + (background.calls ?? 0)
       }
     };
   };

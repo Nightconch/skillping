@@ -24,3 +24,28 @@ export function hasPromptExcerpt(value: unknown, prompt: string): boolean {
   };
   return visit(value);
 }
+
+/**
+ * Private details a stored work summary must not carry: contact details, credentials, links and
+ * file paths. Work that merely involves people (screening résumés, writing to a customer) stays
+ * recordable; only the details are rejected.
+ */
+export function hasPrivateDetail(value: unknown): boolean {
+  const visit = (current: unknown): boolean => {
+    if (typeof current === "string") return PRIVATE_DETAIL.some(pattern => pattern.test(current));
+    if (Array.isArray(current)) return current.some(visit);
+    if (current && typeof current === "object") return Object.values(current).some(visit);
+    return false;
+  };
+  return visit(value);
+}
+
+const PRIVATE_DETAIL = [
+  /[\w.+-]+@[\w-]+\.[\w.-]+/u,
+  /(?:\+?\d[\d -]{7,}\d)/u,
+  /https?:\/\//iu,
+  /(?:^|[\s"'(])(?:[a-z]:[\/]|\\|~\/|\/(?:home|users|mnt|var|etc|opt)\/)/iu,
+  /\b(?:password|passphrase|token|api[_ -]?key|private[_ -]?key|recovery[_ -]?code)\b\s*[:=]\s*\S+/iu,
+  /\bsk-(?:proj-)?[\w-]{16,}|\b(?:gh[pousr]_|github_pat_)\w{20,}|\bAKIA[A-Z0-9]{16}\b|\bxox[baprs]-[\w-]{12,}|-----BEGIN .*PRIVATE KEY-----/u,
+  /(?:密码|私钥|令牌|恢复码)\s*[:=：是为]\s*\S+/u,
+];
