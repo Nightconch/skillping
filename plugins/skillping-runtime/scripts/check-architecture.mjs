@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import fs from "node:fs/promises";
@@ -41,6 +42,17 @@ test("release upgrades its owned legacy inventory with the matching guide and pr
   await writeFile(receiptFile,JSON.stringify(receipt));
   await buildRelease(output);
   assert.equal(await readFile(document,"utf8"),expected);
+  // A release that still owns the retired extract and review prompts upgrades and drops them.
+  const retired=["skillping-runtime/prompts/extract-v6.md","skillping-runtime/prompts/review-v3.md"];
+  await fs.mkdir(path.join(output,"skillping-runtime/prompts"),{recursive:true});
+  const owned=JSON.parse(await readFile(receiptFile,"utf8"));
+  owned.entries["skillping-runtime/prompts/"]=null;
+  for (const file of retired) { await writeFile(path.join(output,file),"retired prompt"); owned.entries[file]=createHash("sha256").update("retired prompt").digest("hex"); }
+  owned.entries=Object.fromEntries(Object.entries(owned.entries).sort(([a],[b])=>a.localeCompare(b)));
+  await writeFile(receiptFile,JSON.stringify(owned));
+  await buildRelease(output);
+  for (const file of retired) await assert.rejects(readFile(path.join(output,file)),{code:"ENOENT"});
+  assert.equal(Object.keys(JSON.parse(await readFile(receiptFile,"utf8")).entries).some(name=>name.includes("prompts")),false);
   const unrelated=path.join(output,"unrelated.txt");
   await writeFile(unrelated,"preserve this file");
   await assert.rejects(buildRelease(output),/unrecognized release output/u);

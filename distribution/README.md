@@ -23,9 +23,9 @@ SkillPing is a Codex plugin that spots recurring work in your daily tasks, finds
 - **Stay focused on your work.** You do not need to open SkillPing or describe your needs separately. Routine detection stays out of your answers. Suitable recommendations appear after the task answer.
 - **Low-cost, fast decisions.** Optional Sqwish `kettei-fat` integration handled **855 real API requests** in one test campaign, with a median response time of **0.55 seconds** and a total API charge of about **USD 0.022**.
 
-These measurements are from 2026-10-21 and cover Sqwish decision requests only. Work extraction, review, and discovery still use Codex.
+These measurements are from 2026-10-21 and cover Sqwish decision requests only. Recording, grouping, and discovery use Codex.
 
-Current realtime matching scans all eligible Workflows in bounded batches and assigns at most one. Positive matches can require Codex evidence review. The earlier measurements do not measure this complete scan. See [the matching protocol and limits](docs/workflow-matching.md).
+After Codex finishes your request, SkillPing records the work in one short step. Once a day, in the background, it regroups the last 30 days of records from scratch. When a kind of work is one occurrence away from the pace, SkillPing checks it during that turn, so the recommendation can arrive in the same turn the pace is reached. See [how recording and grouping work](docs/workflow-matching.md).
 
 ## Why SkillPing?
 
@@ -84,7 +84,7 @@ You can also [download an offline package](https://github.com/Nightconch/skillpi
 <a id="decision-model"></a>
 ### Optional API key setup
 
-**SkillPing works without an extra API key**, using Codex for the initial work check and workflow matching. Connecting **Sqwish `kettei-fat`** moves these decisions to a fast, low-cost model, reducing the decision work sent to Codex. See the measurements above; Sqwish usage is billed separately.
+**SkillPing works without an extra API key**, using Codex for every decision. Connecting **Sqwish `kettei-fat`** moves the initial check, whether a request contains reusable work, to a fast, low-cost model, so requests without reusable work skip the recording step. See the measurements above; Sqwish usage is billed separately.
 
 Register or sign in at the [Sqwish console](https://console.sqwish.ai/) and create an API key once API access is active.
 
@@ -96,8 +96,7 @@ Enter the Key during PowerShell installation, or open the Runtime's local `confi
   "allow_external": true,
   "model": "kettei-fat",
   "api_key": "",
-  "existence": { "threshold": 0.5 },
-  "matching": { "threshold": 0.5 }
+  "existence": { "threshold": 0.5 }
 }
 ```
 
@@ -124,8 +123,8 @@ Clearing records requires a separate confirmation. Enter `$skillping-help` for a
 
 - Eligible request text and work summaries are stored locally as plaintext for 30 days. SkillPing cleans up expired records while it runs.
 - You can turn detection and recommendations off separately, or clear records after confirmation. Clearing keeps switches, recommendation pace, and model connection settings, including the API key.
-- Work extraction, review, and recommendations use Codex model usage. Skill searches need shell and internet access through Codex.
-- With Sqwish enabled, the initial check sends your current request text. Matching sends extracted work, capability descriptions, and candidate workflow information. Sqwish usage is billed separately.
+- Recording, the daily regrouping, and recommendations use Codex model usage. The regrouping runs once a day as a separate background Codex call using the model of your current chat; it never delays your answer. Skill searches need shell and internet access through Codex.
+- With Sqwish enabled, the initial check sends your current request text. Sqwish usage is billed separately.
 
 ## Update and uninstall
 

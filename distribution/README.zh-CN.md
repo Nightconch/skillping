@@ -23,9 +23,9 @@ SkillPing 是一个 Codex 插件。它从你的日常任务中识别反复出现
 - **日常几乎无感。** 无需专门打开 SkillPing，也不用额外描述需求。平时不在回答里汇报检测过程，找到合适的 Skill 时，才在任务回答后补上推荐。
 - **决策开销小，响应快。** 可选接入 Sqwish `kettei-fat`。一次实测的 855 次真实接口请求，单次响应中位数约 **0.55 秒**，接口费用合计约 **0.022 美元**。
 
-以上耗时和费用统计于 2026-10-21，仅包含 Sqwish 决策请求。工作提取、复核和搜索仍使用 Codex。
+以上耗时和费用统计于 2026-10-21，仅包含 Sqwish 决策请求。记录、归类和搜索使用 Codex。
 
-当前实时匹配会在预算内分批扫描全部合格 Workflow，最终最多归属一个。正命中可能需要 Codex 证据终审，上述旧实验没有测量完整扫描的开销。具体行为见 [分批匹配协议与限制](docs/workflow-matching.md)。
+Codex 做完你的请求后，SkillPing 用一步简短调用记下这项工作；每天在后台把最近 30 天的记录从头重新分一次组。某类工作再来一次就够推荐时，当轮核对一次，达标的那一轮就能推荐。具体做法见 [工作记录与每日归类](docs/workflow-matching.md)。
 
 ## 为什么需要 SkillPing？
 
@@ -84,7 +84,7 @@ $skillping-help
 <a id="decision-model"></a>
 ### 配置 Key（可选）
 
-**不配置 Key 也能正常使用**，前置工作判断和工作流匹配由 Codex 完成。配置 **Sqwish `kettei-fat`** 后，这两步交给轻量模型，减少 Codex 的判断开销，响应快、费用低，实测数据见上文。Sqwish 单独计费。
+**不配置 Key 也能正常使用**，所有判断都由 Codex 完成。配置 **Sqwish `kettei-fat`** 后，"这条请求有没有可复用的工作"这一步前置判断交给轻量模型，没有可复用工作的请求就跳过记录，响应快、费用低，实测数据见上文。Sqwish 单独计费。
 
 先到 [Sqwish 控制台](https://console.sqwish.ai/)注册或登录，开通 API 访问后创建 Key。
 
@@ -96,8 +96,7 @@ $skillping-help
   "allow_external": true,
   "model": "kettei-fat",
   "api_key": "",
-  "existence": { "threshold": 0.5 },
-  "matching": { "threshold": 0.5 }
+  "existence": { "threshold": 0.5 }
 }
 ```
 
@@ -124,8 +123,8 @@ $skillping-help
 
 - 符合条件的请求正文和工作摘要以明文保存在本机，保留 30 天。SkillPing 运行时清理过期记录。
 - 可以分别关闭检测和推荐，也可以确认后清空记录。清空保留开关、推荐档位和模型连接设置，包括 API Key。
-- 工作提取、复核和推荐使用 Codex 模型额度。搜索 Skill 需要 Codex 能执行命令并联网。
-- 启用 Sqwish 后，前置判断会发送当前请求正文，匹配会发送提取后的工作、能力描述和候选工作流信息。Sqwish 单独计费。
+- 记录、每天的重新分组和推荐使用 Codex 模型额度。重新分组每天一次，在后台单独调用 Codex，沿用你当前对话的模型，不会拖慢你的回答。搜索 Skill 需要 Codex 能执行命令并联网。
+- 启用 Sqwish 后，前置判断会发送当前请求正文。Sqwish 单独计费。
 
 ## 更新与卸载
 
