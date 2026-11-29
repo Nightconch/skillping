@@ -563,6 +563,8 @@ export async function openStorage(options: { filename: string; now: () => number
     const membership = new Map<number, number[]>();
     for (const record of input.records) if (record.workflowId !== null) membership.set(record.workflowId, [...membership.get(record.workflowId) ?? [], record.id]);
     const maxRecordId = Number((db.prepare("SELECT MAX(id) AS id FROM records").get() as { id: number | null }).id ?? 0);
+    // Every new record already left the window: nothing to regroup.
+    if (!input.records.length) { setMeta("regroup_done_record_id", String(maxRecordId)); return undefined; }
     return { token: randomUUID(), day, previousAttemptDay, maxRecordId, input, membership };
   };
 
