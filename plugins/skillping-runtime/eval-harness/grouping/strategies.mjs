@@ -208,15 +208,16 @@ export function shortlist({ keywords }) {
 /**
  * Strategy 3: daily regrouping of the last `windowDays` days, plus an in-turn check for groups one
  * record short. With `cards`, the regroup also sees groups that have no record in the regroup window
- * (but one inside the counting window) and may attach new records to them.
+ * (but one inside the counting window) and may attach new records to them. With `keepUngrouped`, a
+ * record the regroup leaves out keeps its previous group.
  */
-export function dailyRegroup({ windowDays = PACE.window_days, cards = false } = {}) {
+export function dailyRegroup({ windowDays = PACE.window_days, cards = false, keepUngrouped = false } = {}) {
   let groups = new Map(); // id -> { id, name, definition, members }
   let next = 1;
   const today = [];
   const keyOf = id => { for (const group of groups.values()) if (group.members.includes(id)) return group.id; return null; };
   return {
-    name: `s3-daily-${windowDays}d${cards ? "-cards" : ""}`,
+    name: `s3-daily-${windowDays}d${cards ? "-cards" : ""}${keepUngrouped ? "-keep" : ""}`,
     async onRecord(record, ctx) {
       today.push(record.id);
       const near = [...groups.values()].filter(group => !ctx.isShown(group.id) &&
@@ -295,6 +296,16 @@ export function dailyRegroup({ windowDays = PACE.window_days, cards = false } = 
         target.members.push(...group.members);
         updated.set(id, target);
       });
+      if (keepUngrouped) {
+        // A record the regroup left out keeps the group it already had, so a group whose other
+        // records left a short window does not lose its last member.
+        const placed = new Set(fresh.flatMap(group => group.members));
+        for (const old of groups.values()) for (const id of old.members) {
+          if (!windowIds.has(id) || placed.has(id)) continue;
+          const target = updated.get(old.id) ?? updated.set(old.id, { ...old, members: [] }).get(old.id);
+          target.members.push(id);
+        }
+      }
       groups = updated;
     },
     groups: () => new Map([...groups.values()].filter(g => g.members.length).map(g => [g.id, [...g.members]])),

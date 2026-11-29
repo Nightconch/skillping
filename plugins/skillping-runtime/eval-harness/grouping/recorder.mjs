@@ -35,7 +35,7 @@ function validate(value) {
 /** Recorder outputs for every turn of a persona, keyed by turn id. */
 export async function recordPersona({ persona, turns, model, tag, log }) {
   const results = await Promise.all(turns.map(async turn => {
-    const { value, meta } = await model.call({ tag, kind: "recorder", phase: "turn", prompt: prompt(persona, turn), validate, log });
+    const { value, meta } = await model.call({ tag, kind: "recorder", phase: "turn", prompt: prompt(persona, turn), validate, log, sharedCache: true });
     const keywords = value.keywords.map(k => String(k).toLowerCase().trim()).filter(Boolean).slice(0, 8);
     return [turn.turn_id, { ...value, keywords, meta }];
   }));
