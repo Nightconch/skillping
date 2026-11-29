@@ -316,7 +316,10 @@ export function skillUse({ pool, poolDir }) {
         }
         return null;
       };
-      const { value } = await ctx.call("skill_use", "turn", prompt, validate);
+      // Last resort after repeated invalid answers: keep only Skills from the shortlist.
+      const sanitize = value => ({ uses: (Array.isArray(value?.uses) ? value.uses : []).filter(use => ids.has(use.skill_id))
+        .map(use => use.use_key && uses.get(use.use_key)?.skill_id === use.skill_id ? use : { skill_id: use.skill_id, use_key: null, new_use: use.new_use || use.use_key || "unnamed use" }) });
+      const { value } = await ctx.call("skill_use", "turn", prompt, validate, sanitize);
       const keys = [];
       for (const use of value.uses.slice(0, 2)) {
         let key = use.use_key;

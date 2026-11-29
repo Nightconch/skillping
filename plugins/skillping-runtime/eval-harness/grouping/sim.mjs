@@ -17,8 +17,8 @@ export async function simulate({ persona, turns, recorder, strategy, intake, mod
   const ctxBase = {
     records,
     isShown: key => shownKeys.has(key),
-    call: async (kind, phase, prompt, validate) => {
-      const { value, meta } = await model.call({ tag, kind, phase, prompt, validate, log });
+    call: async (kind, phase, prompt, validate, sanitize) => {
+      const { value, meta } = await model.call({ tag, kind, phase, prompt, validate, sanitize, log });
       calls.push(meta);
       return { value, meta };
     }

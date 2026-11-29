@@ -72,7 +72,7 @@ export async function createModel({ workDir, model, effort, concurrency }) {
    * kind: call class for cost reporting; tag: run identity (cache namespace); phase: "turn" | "periodic".
    * Returns { value, meta } where meta has tokens and wall time (zero-cost cache hits keep the original meta).
    */
-  async function call({ tag, kind, phase, prompt, validate, log }) {
+  async function call({ tag, kind, phase, prompt, validate, sanitize, log }) {
     const key = createHash("sha256").update(`${tag}\0${prompt}`).digest("hex").slice(0, 32);
     const file = path.join(workDir, "cache", `${key}.json`);
     if (existsSync(file)) {
@@ -80,8 +80,10 @@ export async function createModel({ workDir, model, effort, concurrency }) {
       await log?.({ ...saved.meta, kind, phase, cached_replay: true });
       return { value: saved.value, meta: saved.meta };
     }
-    let lastError = null;
-    for (let attempt = 1; attempt <= 4; attempt++) {
+    let lastError = null, lastValue, invalidAnswers = 0;
+    // Network failures retry up to 8 times; an answer that fails validation is re-asked 3 times,
+    // then sanitize (when given) repairs the last one instead of failing the run.
+    for (let attempt = 1; attempt <= 8 && invalidAnswers < 4; attempt++) {
       await acquire();
       const started = performance.now();
       let result;
@@ -92,15 +94,15 @@ export async function createModel({ workDir, model, effort, concurrency }) {
       try {
         value = parseJson(result.text);
         const problem = validate ? validate(value) : null;
-        if (problem) throw new Error(problem);
+        if (problem) { invalidAnswers++; lastValue = value; throw new Error(problem); }
       } catch (error) {
         lastError = result.code !== 0 ? `exit ${result.code}: ${result.stderr.slice(-300)}` : String(error.message).slice(0, 200);
         await log?.({ kind, phase, failed_attempt: attempt, error: lastError, wall_ms, usage: result.usage });
-        if (result.code !== 0) await new Promise(resolve => setTimeout(resolve, 5000 * attempt));
-        continue;
+        if (result.code !== 0) await new Promise(resolve => setTimeout(resolve, 10000 * attempt));
+        if (invalidAnswers >= 4 && sanitize) { value = sanitize(lastValue); } else continue;
       }
       const meta = {
-        kind, phase, wall_ms, attempts: attempt, prompt_chars: prompt.length,
+        kind, phase, wall_ms, attempts: attempt, sanitized: invalidAnswers >= 4 || undefined, prompt_chars: prompt.length,
         input_tokens: result.usage?.input_tokens ?? 0, cached_input_tokens: result.usage?.cached_input_tokens ?? 0,
         output_tokens: result.usage?.output_tokens ?? 0, reasoning_output_tokens: result.usage?.reasoning_output_tokens ?? 0
       };
@@ -108,7 +110,7 @@ export async function createModel({ workDir, model, effort, concurrency }) {
       await log?.(meta);
       return { value, meta };
     }
-    throw new Error(`model call ${kind} failed 4 times: ${lastError}`);
+    throw new Error(`model call ${kind} failed: ${lastError}`);
   }
   return { call };
 }
