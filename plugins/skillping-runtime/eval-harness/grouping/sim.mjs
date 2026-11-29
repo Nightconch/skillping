@@ -17,9 +17,10 @@ export async function simulate({ persona, turns, recorder, strategy, intake, mod
   const ctxBase = {
     records,
     isShown: key => shownKeys.has(key),
-    call: async (kind, phase, prompt, validate, sanitize) => {
-      const { value, meta } = await model.call({ tag, kind, phase, prompt, validate, sanitize, log });
-      calls.push(meta);
+    // `extra` (e.g. records in a regroup window) is attached to the logged cost row.
+    call: async (kind, phase, prompt, validate, sanitize, extra) => {
+      const { value, meta } = await model.call({ tag, kind, phase, prompt, validate, sanitize, log: row => log({ ...row, ...extra }) });
+      calls.push({ ...meta, ...extra });
       return { value, meta };
     }
   };
