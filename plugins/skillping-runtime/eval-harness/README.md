@@ -69,3 +69,20 @@ observations, Workflows and dispatches).
 - Cost: tokens and wall time per turn class (not staged, extract only, review, recommendation),
   time split by stage from tool-call timestamps, and tool calls. Codex does not report model
   requests per turn, so `estimated_model_requests` is tool calls plus one per turn.
+
+## Grouping-only bake-off
+
+`grouping/` compares grouping strategies without replaying whole Codex tasks. Each turn goes
+through a post-turn recorder (one `codex exec` call: intake decision, summary, canonical keywords,
+seeing earlier turns of the same chat), then a strategy keeps groups: `s1` full-list
+assign-or-create, `s2` FTS5 shortlist plus judge and weekly review, `s3` daily 30-day regrouping
+plus an in-turn near-threshold check, `s4` per-Skill-use counting; `kw` variants add the keywords.
+
+```sh
+npm run build
+node eval-harness/grouping/run-grouping.mjs --out <dir> [--strategies s1,s2,s3,s4] [--intakes gold,model] [--runs r1,r2,shuf]
+node eval-harness/grouping/control.mjs --replay <run.mjs results dir> --out <dir>   # shipped Runtime as s0
+node eval-harness/grouping/summarize.mjs --results <dir>                             # comparison.json, failures.json
+```
+
+Model answers are cached under `--work`, so an interrupted run resumes.
