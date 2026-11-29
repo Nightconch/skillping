@@ -234,21 +234,21 @@ export function dailyRegroup() {
       today.length = 0;
       const window = [...ctx.records.values()].filter(record => record.day > day - PACE.window_days);
       const windowIds = new Set(window.map(r => r.id));
+      // Regroup the window from scratch (no anchoring on yesterday's groups); ids carry over in code.
       const prompt = [
-        "You group one person's repeated work with their coding agent. Below are all records of the last 30 days (each record is one independent piece of work) and the groups from yesterday. Regroup all records.",
+        "You group one person's repeated work with their coding agent. Below are all records of the last 30 days; each record is one independent piece of work. Group them.",
         GROUPING_RULES,
-        "Keep an existing group id when the group continues (so counts carry over); give \"new\" as the id of a newly formed group. A record may stay ungrouped. Every record appears in at most one group.",
-        `Existing groups:\n${[...groups.values()].map(g => `${g.id} "${g.name}": ${g.definition} | members: ${g.members.filter(id => windowIds.has(id)).join(", ")}`).join("\n") || "(none)"}`,
+        "A record may stay ungrouped. Every record appears in at most one group.",
         `Records:\n${window.map(record => recordLine(record, { keywords: false })).join("\n")}`,
-        "Answer JSON: {\"groups\": [{\"id\": \"G.. or new\", \"name\": \"...\", \"definition\": \"what the group includes and what it does not\", \"members\": [\"R..\"]}]}"
+        "Answer JSON: {\"groups\": [{\"name\": \"...\", \"definition\": \"what the group includes and what it does not\", \"members\": [\"R..\"]}]}"
       ].join("\n\n");
       const validate = value => {
         if (!Array.isArray(value.groups)) return "groups list required";
         const seen = new Set();
-        for (const group of value.groups) {
-          if (group.id !== "new" && !groups.has(group.id)) return `id must be an existing id (${[...groups.keys()].join(", ") || "none"}) or "new"`;
-          if (group.id !== "new" && value.groups.filter(g => g.id === group.id).length > 1) return `existing id ${group.id} used twice`;
-          for (const id of group.members ?? []) { if (!windowIds.has(id)) return `unknown record ${id}`; if (seen.has(id)) return `record ${id} appears twice`; seen.add(id); }
+        for (const group of value.groups) for (const id of group.members ?? []) {
+          if (!windowIds.has(id)) return `unknown record ${id}`;
+          if (seen.has(id)) return `record ${id} appears twice`;
+          seen.add(id);
         }
         return null;
       };
@@ -259,14 +259,25 @@ export function dailyRegroup() {
         const old = group.members.filter(id => !windowIds.has(id));
         if (old.length) updated.set(group.id, { ...group, members: old });
       }
-      for (const group of value.groups) {
-        if (!(group.members ?? []).length) continue;
-        const id = group.id === "new" ? `G${next++}` : group.id;
+      // Stable ids: a new group takes the id of the old group it shares most records with (each old id once).
+      const fresh = value.groups.filter(group => (group.members ?? []).length);
+      const claims = [];
+      fresh.forEach((group, index) => {
+        for (const old of groups.values()) {
+          const shared = group.members.filter(id => old.members.includes(id)).length;
+          if (shared) claims.push({ index, id: old.id, shared });
+        }
+      });
+      claims.sort((a, b) => b.shared - a.shared);
+      const idOf = new Map(), taken = new Set();
+      for (const claim of claims) if (!idOf.has(claim.index) && !taken.has(claim.id)) { idOf.set(claim.index, claim.id); taken.add(claim.id); }
+      fresh.forEach((group, index) => {
+        const id = idOf.get(index) ?? `G${next++}`;
         const target = updated.get(id) ?? { id, members: [] };
         Object.assign(target, { name: String(group.name ?? id), definition: String(group.definition ?? "") });
         target.members.push(...group.members);
         updated.set(id, target);
-      }
+      });
       groups = updated;
     },
     groups: () => new Map([...groups.values()].filter(g => g.members.length).map(g => [g.id, [...g.members]])),
