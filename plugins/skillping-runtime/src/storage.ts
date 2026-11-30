@@ -486,7 +486,9 @@ export async function openStorage(options: { filename: string; now: () => number
    * alone), found by a local keyword search. Codex confirms which of them are the same work.
    */
   const nearCheck = (recordId: number, summary: WorkSummary, task: string, at: number): NearCheck | null => {
-    const pending = (db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
+    // Unsorted records join the check only until today's regroup has finished; after it they were sorted on purpose.
+    const sortedToday = meta("regroup_applied_day") === localDay(at);
+    const pending = sortedToday ? [] : (db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
       WHERE r.workflow_id IS NULL AND r.id != ? AND p.expires_at>? AND p.occurred_at>? AND p.occurred_at<=? ORDER BY p.occurred_at, r.id`)
       .all(recordId, at, at-WORKFLOW_WINDOW_MS, at) as Array<{ id: number; summary_json: string; codex_task_id: string; occurred_at: number }>)
       .map(row => ({ ...row, summary: parseSummary(row.summary_json) }));
@@ -656,6 +658,7 @@ export async function openStorage(options: { filename: string; now: () => number
     });
     for (const id of affected) touchWorkflow(id, at);
     setMeta("regroup_done_record_id", String(snapshot.maxRecordId));
+    setMeta("regroup_applied_day", snapshot.day);
     nextCleanupAt = 0;
     const grouped = fresh.reduce((sum, group) => sum + group.members.length, 0);
     return { status: "applied", groups: fresh.length, grouped, ungrouped: inputIds.length - grouped };

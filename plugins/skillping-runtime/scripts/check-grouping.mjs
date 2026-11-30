@@ -314,8 +314,8 @@ test("a group one record short is checked in the turn and recommends in that sam
 });
 
 test("records the daily regroup has not sorted yet join the in-turn check, so the threshold turn still recommends", async t => {
-  // The regroup leaves everything alone, as when today's regroup has not finished.
-  const data = await engineFixture(t, fakeCodex({ answer: () => ({ groups: [] }) }));
+  // Today's regroup never finishes (its call fails), so nothing has been sorted today.
+  const data = await engineFixture(t, fakeCodex({ exitCode: 1 }));
   const record = async (task, work = summary()) => {
     const { turn } = await data.stage(task);
     await waitForBackgroundWork(data.engine);
@@ -348,7 +348,7 @@ test("records the daily regroup has not sorted yet join the in-turn check, so th
 });
 
 test("an existing group short by more than one can be completed with similar unsorted records in the turn", async t => {
-  const data = await engineFixture(t, fakeCodex({ answer: () => ({ groups: [] }) }), { recommendation_pace: "balanced" });
+  const data = await engineFixture(t, fakeCodex({ exitCode: 1 }), { recommendation_pace: "balanced" });
   const ids = [];
   for (const task of ["task-a", "task-b", "task-a", "task-b"]) {
     const { turn } = await data.stage(task);
@@ -370,6 +370,16 @@ test("an existing group short by more than one can be completed with similar uns
   assert.match(check.instructions, /- G1 "Sales export cleaning" \(2 records\)/u);
   const yes = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, belongs_to: 1, also: [3, 4] });
   assert.ok(yes.recommendation_instructions, "GROUP_UNSORTED: five records in three chats recommend in this turn");
+});
+
+test("once today's regroup has finished, records it left unsorted no longer join the in-turn check", async t => {
+  const data = await engineFixture(t, fakeCodex({ answer: () => ({ groups: [] }) }));
+  for (const task of ["task-a", "task-b", "task-c"]) {
+    const { turn } = await data.stage(task);
+    await waitForBackgroundWork(data.engine);
+    const result = await data.handlers.record_turn({ session_id: task, turn_id: turn, kind: "record", summary: summary() });
+    assert.equal(result.status, "accepted", "GROUP_UNSORTED_GATE: after today's regroup, unsorted records are not offered");
+  }
 });
 
 test("a wrong id is a correctable error, and summaries keep the work but not private details", async t => {
