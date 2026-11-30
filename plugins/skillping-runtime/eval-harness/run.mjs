@@ -17,7 +17,7 @@ import { scorePersona, aggregate } from "./score.mjs";
 import { HEAVY_USERS, mergePersonas, resolveSources } from "./grouping/heavy.mjs";
 
 const { values: options } = parseArgs({ options: {
-  eval: { type: "string", default: "../skillping-eval" },
+  eval: { type: "string", default: process.env.SKILLPING_EVAL_DIR },
   out: { type: "string" },
   work: { type: "string" },
   personas: { type: "string" },
@@ -35,6 +35,7 @@ const { values: options } = parseArgs({ options: {
   "score-only": { type: "boolean", default: false }
 } });
 if (!options.out) throw new Error("--out is required");
+if (!options.eval) throw new Error("--eval <evaluation set dir> (or SKILLPING_EVAL_DIR) is required");
 
 async function codexDefaults() {
   const home = process.env.CODEX_HOME ?? path.join(process.env.USERPROFILE ?? "", ".codex");

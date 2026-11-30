@@ -34,7 +34,7 @@ import { COPY_SUFFIX, HEAVIER_USERS, HEAVY_USERS, mergePersonas, resolveSources 
 import * as grouping from "../../dist/grouping.js";
 
 const { values: options } = parseArgs({ options: {
-  eval: { type: "string", default: "../skillping-eval" },
+  eval: { type: "string", default: process.env.SKILLPING_EVAL_DIR },
   out: { type: "string" },
   work: { type: "string" },
   personas: { type: "string" },
@@ -50,6 +50,7 @@ const { values: options } = parseArgs({ options: {
   "recorder-from": { type: "string" }
 } });
 if (!options.out) throw new Error("--out is required");
+if (!options.eval) throw new Error("--eval <evaluation set dir> (or SKILLPING_EVAL_DIR) is required");
 
 const SHUFFLE_SEED = 20261129;
 const evalDir = path.resolve(options.eval);
