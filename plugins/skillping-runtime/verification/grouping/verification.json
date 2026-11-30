@@ -1,13 +1,13 @@
 {
-  "sync_commit": "fb010b4",
+  "sync_commit": "60c43a6",
   "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250) at sync_commit; product sources unchanged since. See this directory README.",
   "source_hash_format": "sha256-utf8-lf",
   "sources": {
-    "src/grouping.ts": "a7e0c379290937a37b42e39c41d4c7058c449871147ef9eea6208ec9ee66a3a6",
-    "src/storage.ts": "f984b132a4e353a45e2d115397766a46a15b3e60f2f765fc232f5a23968f1238",
-    "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
+    "src/grouping.ts": "ca645be126263491a4ef3781267ba86ef1bced3a440188727ac12ebab1e8f628",
+    "src/storage.ts": "2e05b67b009147f9e47eb785fd5bd3a6dbc44e61798d8d222b6d1cc9067555a8",
+    "src/engine.ts": "3452d36b7e44f6e648ef286eefa2bbc71a77f42311758b1a882b5f1c7c1fb185",
     "src/privacy.ts": "7c9213b0221ba10f6b7d100bbf724d117449e18ba37dbb9cb5a0162f08876a74",
-    "src/domain.ts": "884964e7133d48c285dffbaffaf62d7da574e167b43e72371ad57f1a6628ba43",
+    "src/domain.ts": "410aa75bd7568655765b80159904d07015193a97bda000d7a2d6709244775356",
     "package-lock.json": "b17ee1494a9e3d60729d1dc441e14a562866adbb42feb0328a26c2cd69b6d5d2"
   },
   "mutations": [
@@ -48,8 +48,8 @@
       "rule": "GROUP_NEAR",
       "test": "a group one record short is checked in the turn",
       "source": "src/storage.ts",
-      "before": "meetsCurrentThreshold({ episode_count: members.length + 1, task_count: tasks.size + Number(!tasks.has(task)) })",
-      "after": "meetsCurrentThreshold({ episode_count: members.length, task_count: tasks.size + Number(!tasks.has(task)) })"
+      "before": "      const direct = meets(group.members.length + 1, tasks);",
+      "after": "      const direct = meets(group.members.length, tasks);"
     },
     {
       "id": "M_WRONG_ID_SILENT",
@@ -74,6 +74,14 @@
       "source": "src/storage.ts",
       "before": "    const workflowId = row.workflow_id === null || !workflowIds.has(Number(row.workflow_id)) ? null : Number(row.workflow_id);",
       "after": "    const workflowId = null;"
+    },
+    {
+      "id": "M_UNSORTED_IGNORED",
+      "rule": "GROUP_UNSORTED",
+      "test": "an existing group short by more than one",
+      "source": "src/storage.ts",
+      "before": "      const withUnsorted = shortlist.length > 0 && score >= NEAR_CHECK_MIN_SIMILARITY &&",
+      "after": "      const withUnsorted = shortlist.length < 0 && score >= NEAR_CHECK_MIN_SIMILARITY &&"
     }
   ]
 }

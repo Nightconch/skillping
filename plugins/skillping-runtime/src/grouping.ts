@@ -12,6 +12,9 @@ export const REGROUP_RECORD_CAP = 250;
 export const REGROUP_CARD_CAP = 50;
 /** Most groups shown in one in-turn near-threshold check. */
 export const NEAR_CHECK_GROUP_CAP = 5;
+/** Most not-yet-grouped records shown in one in-turn check, and the keyword similarity they need. */
+export const NEAR_CHECK_UNSORTED_CAP = 5;
+export const NEAR_CHECK_MIN_SIMILARITY = 0.1;
 const CARD_EXAMPLES = 3;
 
 export const workSummarySchema = z.strictObject({
@@ -166,11 +169,51 @@ export function inheritedFrom(old: Map<number, number[]>, members: number[]) {
     oldMembers.filter(member => set.has(member)).length * 2 >= oldMembers.length).map(([id]) => id);
 }
 
-export function nearCheckText(cards: GroupCard[]) {
+export type UnsortedRecord = { id: number; day: string; summary: WorkSummary };
+export type NearCheck = { cards: GroupCard[]; unsorted: UnsortedRecord[]; canStartGroup: boolean };
+
+export function nearCheckText(check: NearCheck) {
+  const unsorted = check.unsorted.map(record => `- R${record.id} (${record.day}): ${summaryText(record.summary)}`).join("\n");
+  const answer = [
+    "belongs_to: the group number this work belongs to (for G12 use 12)",
+    check.canStartGroup ? "\"new\" when it is none of the groups but is the same work as some listed records" : "",
+    "or null.",
+    check.unsorted.length ? "Also send also: the numbers of listed records that are the same work as this one (for R7 use 7), or []." : ""
+  ].filter(Boolean).join(", ").replace(", or null.,", ", or null.");
   return [
-    "SkillPing check: is the work you just recorded the same reusable work as one of these groups of the user's earlier work?",
+    "SkillPing check: is the work you just recorded the same reusable work as earlier work of this user?",
     GROUPING_RULES,
-    cards.map(cardText).join("\n"),
-    "Call record_turn again with the same session_id and turn_id and belongs_to set to that group's number (for G12 use 12), or belongs_to: null when none is the same work."
-  ].join("\n\n");
+    check.cards.length ? `Groups:\n${check.cards.map(cardText).join("\n")}` : "",
+    unsorted ? `Earlier records not yet in any group:\n${unsorted}` : "",
+    `Call record_turn again with the same session_id and turn_id and ${answer}`
+  ].filter(Boolean).join("\n\n");
+}
+
+const STOPWORDS = new Set(("the and for with from into onto that this these those than then them their there each per via use using used " +
+  "make made create creates produce produces prepare prepares provide based given from about over under within without while " +
+  "only also any all are was were been being have has had can could should would will may might must one two new same other").split(" "));
+const stem = (word: string) => word.replace(/(?:ing|ed|es|s)$/u, "") || word;
+/** Content words of a summary (English stems of three letters or more, and Han-character pairs). */
+export function keywords(summary: WorkSummary): Set<string> {
+  const text = [summary.goal, summary.method, summary.output, summary.conditions].join(" ").toLowerCase();
+  const words = (text.match(/[a-z][a-z0-9]{2,}/gu) ?? []).filter(word => !STOPWORDS.has(word)).map(stem);
+  const han = [...text.matchAll(/\p{Script=Han}+/gu)].flatMap(([run]) => Array.from({ length: Math.max(0, run.length - 1) }, (_, i) => run.slice(i, i + 2)));
+  return new Set([...words, ...han]);
+}
+
+/** Keyword similarity between summaries, weighting rarer words more (binary cosine with idf weights). */
+export function keywordIndex(summaries: WorkSummary[]) {
+  const sets = summaries.map(keywords);
+  const df = new Map<string, number>();
+  for (const set of sets) for (const word of set) df.set(word, (df.get(word) ?? 0) + 1);
+  const idf = (word: string) => Math.log(1 + sets.length / (df.get(word) ?? 1));
+  const norm = sets.map(set => Math.sqrt([...set].reduce((sum, word) => sum + idf(word) ** 2, 0)));
+  return {
+    similarity(a: number, b: number) {
+      const [small, large] = sets[a]!.size < sets[b]!.size ? [sets[a]!, sets[b]!] : [sets[b]!, sets[a]!];
+      let shared = 0;
+      for (const word of small) if (large.has(word)) shared += idf(word) ** 2;
+      return norm[a] && norm[b] ? shared / (norm[a]! * norm[b]!) : 0;
+    }
+  };
 }

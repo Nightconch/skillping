@@ -39,7 +39,7 @@ const completeDecision = (output: DecisionOutput) =>
   output.answers.every(answer => answer.status === "judged");
 const recordInstructions = (ids: string) => [
   `SkillPing: after you have finished the user's request, call record_turn once with ${ids} and kind:`,
-  `- "record": new independent work, including short requests understood from this chat ("same as last time"), with summary {goal, method, output, conditions} in short general English, without names, private details, paths or quotes. Work that involves people, such as screening résumés, is still work.`,
+  `- "record": new independent work, including short requests understood from this chat ("same as last time"), with summary {goal, method, output, conditions}: the reusable job, worded as you would describe any request of this kind, in short general English; leave out dates, names, file names, one-time values, private details, paths and quotes. Work that involves people, such as screening résumés, is still work.`,
   `- "follow_up": more detail, a fix, a retry or a format change to work already requested in this chat.`,
   `- "skip": chit-chat, a question without a reusable method, a SkillPing control, or a request carrying credentials or secrets.`,
   `Answer a check_required result the same way, follow recommendation_instructions when present, and otherwise say nothing about SkillPing.`
@@ -79,6 +79,8 @@ type StagedPrompt = {
   corrections: number;
   recordId?: number;
   checkGroups?: number[];
+  checkUnsorted?: number[];
+  checkCanStart?: boolean;
   cleanupTimer: ReturnType<typeof setTimeout>;
   decisionController: AbortController;
   existenceDecision?: { signature: string; result: Promise<boolean | undefined> };
@@ -726,14 +728,19 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     const input = parsed.data;
     if (current.phase === "check") {
       if (!("belongs_to" in input)) return correction(key, current, "INVALID_INPUT", "This turn is already recorded. Answer the check with belongs_to: a group number from the check, or null.");
-      if (input.belongs_to !== null && !current.checkGroups?.includes(input.belongs_to)) {
-        return correction(key, current, "UNKNOWN_GROUP", `belongs_to must be one of ${current.checkGroups?.join(", ") || "the listed groups"}, or null.`);
+      const offered = [...current.checkGroups ?? [], ...current.checkCanStart ? ["new"] : []];
+      if (input.belongs_to !== null && !offered.includes(input.belongs_to)) {
+        return correction(key, current, "UNKNOWN_GROUP", `belongs_to must be one of ${offered.join(", ") || "the listed groups"}, or null.`);
+      }
+      const also = (input.also ?? []).filter(id => current.checkUnsorted?.includes(id));
+      if (also.length !== (input.also ?? []).length) {
+        return correction(key, current, "UNKNOWN_GROUP", `also may only list ${current.checkUnsorted?.join(", ") || "no records"}.`);
       }
       current.phase = "processing";
       if (input.belongs_to === null) { rememberTurn(key, current, false); return { status: "accepted" }; }
       try {
         const store = await getStorage();
-        const { queued } = await store.assignToGroup({ recordId: current.recordId!, workflowId: input.belongs_to, codexTaskId: sessionId, turnId },
+        const { queued } = await store.assignToGroup({ recordId: current.recordId!, workflowId: input.belongs_to, also, codexTaskId: sessionId, turnId },
           () => turnControls(key, current));
         await recordSuccess("storage");
         if (!await turnEligible(key, current)) { discard(key); return { status: "ignored" }; }
@@ -763,10 +770,12 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
         prompt: current.prompt, summary: input.summary }, () => turnControls(key, current));
       await recordSuccess("storage");
       if (!result || !await turnEligible(key, current)) { discard(key); return { status: "ignored" }; }
-      if (result.near.length) {
+      if (result.near) {
         current.phase = "check";
         current.recordId = result.record_id;
-        current.checkGroups = result.near.map(card => card.id);
+        current.checkGroups = result.near.cards.map(card => card.id);
+        current.checkUnsorted = result.near.unsorted.map(record => record.id);
+        current.checkCanStart = result.near.canStartGroup;
         return { status: "check_required", instructions: nearCheckText(result.near) };
       }
       rememberTurn(key, current, false);

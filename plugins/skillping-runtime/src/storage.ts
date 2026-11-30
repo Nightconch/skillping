@@ -5,8 +5,9 @@ import { hasPromptExcerpt } from "./privacy.js";
 import { finishRecommendationSchema, groupCardSchema, recommendationUnavailableReasonSchema, type GroupCardFields } from "./domain.js";
 import { RECOMMENDATION_PACES, RECOMMENDATION_WINDOW_DAYS, type RecommendationPace } from "./config.js";
 import {
-  NEAR_CHECK_GROUP_CAP, REGROUP_RECORD_CAP, carryOverIds, cardExamples, inheritedFrom, selectRegroupInput, workSummarySchema,
-  type GroupCard, type GroupRecord, type RegroupGroup, type RegroupInput, type WorkSummary
+  NEAR_CHECK_GROUP_CAP, NEAR_CHECK_MIN_SIMILARITY, NEAR_CHECK_UNSORTED_CAP, REGROUP_RECORD_CAP, carryOverIds, cardExamples, inheritedFrom,
+  keywordIndex, selectRegroupInput, summaryText, workSummarySchema,
+  type GroupCard, type GroupRecord, type NearCheck, type RegroupGroup, type RegroupInput, type WorkSummary
 } from "./grouping.js";
 
 type StorageCode = "DB_BUSY" | "DB_CORRUPT" | "DB_UNAVAILABLE";
@@ -42,7 +43,7 @@ export type WorkRecordInput = {
   summary: WorkSummary;
 };
 
-export type AddRecordResult = { record_id: number; created: boolean; near: GroupCard[] };
+export type AddRecordResult = { record_id: number; created: boolean; near: NearCheck | null };
 
 export type StorageStatusCounts = {
   records: number;
@@ -87,7 +88,7 @@ export type RegroupOutcome =
 
 export type Storage = {
   addRecord(value: WorkRecordInput, readControls: () => Promise<ObservationControls>, options?: { nearCheck: boolean }): Promise<AddRecordResult | undefined>;
-  assignToGroup(value: { recordId: number; workflowId: number; codexTaskId: string; turnId: string }, readControls: () => Promise<ObservationControls>): Promise<{ assigned: boolean; queued: boolean }>;
+  assignToGroup(value: { recordId: number; workflowId: number | "new"; also?: number[]; codexTaskId: string; turnId: string }, readControls: () => Promise<ObservationControls>): Promise<{ assigned: boolean; queued: boolean }>;
   regroupDue(day: string): Promise<boolean>;
   beginRegroup(day: string, cap?: number): Promise<RegroupSnapshot | undefined>;
   applyRegroup(snapshot: RegroupSnapshot, groups: RegroupGroup[]): Promise<RegroupOutcome>;
@@ -477,18 +478,46 @@ export async function openStorage(options: { filename: string; now: () => number
     return true;
   };
 
-  /** Active groups this record would bring to the pace threshold, as cards for the in-turn check. */
-  const nearGroups = (task: string, at: number): GroupCard[] => {
-    const rows = db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all() as WorkflowRow[];
-    return rows.filter(row => controlled(row, at)).flatMap(row => {
-      const members = membersFor(row.id, at);
-      if (!members.length) return [];
-      const tasks = new Set(members.map(member => member.codex_task_id));
-      return meetsCurrentThreshold({ episode_count: members.length + 1, task_count: tasks.size + Number(!tasks.has(task)) }) ? [cardOf(row, at)] : [];
-    }).sort((a, b) => b.size - a.size || a.id - b.id).slice(0, NEAR_CHECK_GROUP_CAP);
+  /**
+   * The in-turn check for a new record: groups it would bring to the pace, alone or together with
+   * similar records not yet in any group (records since the last daily regroup, or ones it left
+   * alone), found by a local keyword search. Codex confirms which of them are the same work.
+   */
+  const nearCheck = (recordId: number, summary: WorkSummary, task: string, at: number): NearCheck | null => {
+    const pending = (db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
+      WHERE r.workflow_id IS NULL AND r.id != ? AND p.expires_at>? AND p.occurred_at>? AND p.occurred_at<=? ORDER BY p.occurred_at, r.id`)
+      .all(recordId, at, at-WORKFLOW_WINDOW_MS, at) as Array<{ id: number; summary_json: string; codex_task_id: string; occurred_at: number }>)
+      .map(row => ({ ...row, summary: parseSummary(row.summary_json) }));
+    const groups = (db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all() as WorkflowRow[])
+      .filter(row => controlled(row, at)).map(row => ({ row, members: membersFor(row.id, at) })).filter(group => group.members.length);
+    const memberSummaries = groups.flatMap(group => group.members.map(member => parseSummary(member.summary_json)));
+    const index = keywordIndex([summary, ...pending.map(row => row.summary), ...memberSummaries]);
+    const shortlist = pending.map((row, i) => ({ row, score: index.similarity(0, 1 + i) }))
+      .filter(item => item.score >= NEAR_CHECK_MIN_SIMILARITY).sort((a, b) => b.score - a.score).slice(0, NEAR_CHECK_UNSORTED_CAP).map(item => item.row);
+    const meets = (count: number, tasks: Set<string>) => meetsCurrentThreshold({ episode_count: count, task_count: new Set([...tasks, task]).size });
+    const shortTasks = new Set(shortlist.map(row => row.codex_task_id));
+    let offset = 1 + pending.length;
+    const near: Array<{ card: GroupCard; direct: boolean; score: number }> = [];
+    for (const group of groups) {
+      const scores = group.members.map((_, i) => index.similarity(0, offset + i));
+      offset += group.members.length;
+      const tasks = new Set(group.members.map(member => member.codex_task_id));
+      const direct = meets(group.members.length + 1, tasks);
+      const score = Math.max(0, ...scores);
+      const withUnsorted = shortlist.length > 0 && score >= NEAR_CHECK_MIN_SIMILARITY &&
+        meets(group.members.length + 1 + shortlist.length, new Set([...tasks, ...shortTasks]));
+      if (direct || withUnsorted) near.push({ card: cardOf(group.row, at), direct, score });
+    }
+    near.sort((a, b) => Number(b.direct) - Number(a.direct) || b.score - a.score || b.card.size - a.card.size);
+    const cards = near.slice(0, NEAR_CHECK_GROUP_CAP);
+    const canStartGroup = shortlist.length > 0 && meets(1 + shortlist.length, shortTasks);
+    const needsUnsorted = canStartGroup || cards.some(item => !item.direct);
+    if (!cards.length && !canStartGroup) return null;
+    return { cards: cards.map(item => item.card), canStartGroup,
+      unsorted: needsUnsorted ? shortlist.map(row => ({ id: row.id, day: localDay(row.occurred_at), summary: row.summary })) : [] };
   };
 
-  const addRecordOnce = async (value: WorkRecordInput, readControls: () => Promise<ObservationControls>, nearCheck: boolean) => {
+  const addRecordOnce = async (value: WorkRecordInput, readControls: () => Promise<ObservationControls>, withCheck: boolean) => {
     if (!workSummarySchema.safeParse(value.summary).success || hasPromptExcerpt(value.summary, value.prompt)) throw new StorageError("DB_UNAVAILABLE");
     if (!(await readControls()).detectionEnabled || closed) return undefined;
     value = { ...value, expires_at: Math.min(value.expires_at, value.occurred_at + WORKFLOW_WINDOW_MS) };
@@ -499,7 +528,7 @@ export async function openStorage(options: { filename: string; now: () => number
     return transaction((): AddRecordResult => {
       const existing = db.prepare(`SELECT r.id FROM prompts p JOIN records r ON r.prompt_id=p.id
         WHERE p.codex_task_id = ? AND p.turn_id = ? AND p.message_id = ''`).get(value.codex_task_id, value.turn_id) as { id: number } | undefined;
-      if (existing) return { record_id: existing.id, created: false, near: [] };
+      if (existing) return { record_id: existing.id, created: false, near: null };
       if (value.source === "realtime" && value.workspace_path) {
         const linked = db.prepare(`SELECT r.id, p.workspace_path, p.body FROM prompts p JOIN records r ON r.prompt_id = p.id
           WHERE p.codex_task_id = ? AND p.source = 'realtime' AND p.expires_at > ? ORDER BY p.id DESC`)
@@ -507,7 +536,7 @@ export async function openStorage(options: { filename: string; now: () => number
         for (const prior of linked) {
           if (!prior.workspace_path || workspaceKey(prior.workspace_path) !== workspaceKey(value.workspace_path)) continue;
           if (prior.body === value.prompt) {
-            return { record_id: prior.id, created: false, near: [] };
+            return { record_id: prior.id, created: false, near: null };
           }
         }
       }
@@ -520,23 +549,35 @@ export async function openStorage(options: { filename: string; now: () => number
         .run(promptId, JSON.stringify(value.summary), options.now()).lastInsertRowid);
       nextCleanupAt = Math.min(nextCleanupAt, value.expires_at);
       return { record_id: recordId, created: true,
-        near: nearCheck && controls.recommendationEnabled ? nearGroups(value.codex_task_id, options.now()) : [] };
+        near: withCheck && controls.recommendationEnabled ? nearCheck(recordId, value.summary, value.codex_task_id, options.now()) : null };
     });
   };
 
-  const assignOnce = async (value: { recordId: number; workflowId: number; codexTaskId: string; turnId: string }, readControls: () => Promise<ObservationControls>) => {
+  /** Applies the in-turn check: this record, and the listed earlier records still in no group, join the group (or a new one). */
+  const assignOnce = async (value: { recordId: number; workflowId: number | "new"; also?: number[]; codexTaskId: string; turnId: string }, readControls: () => Promise<ObservationControls>) => {
     const controls = await readControls();
     if (!controls.detectionEnabled || closed) return { assigned: false, queued: false };
     return transaction(() => {
       const at = options.now();
-      const record = db.prepare(`SELECT r.id FROM records r JOIN prompts p ON p.id=r.prompt_id
-        WHERE r.id=? AND p.codex_task_id=? AND p.turn_id=? AND p.expires_at>?`).get(value.recordId, value.codexTaskId, value.turnId, at);
-      const row = workflowRow(value.workflowId);
-      if (!record || row?.state !== "active") return { assigned: false, queued: false };
-      db.prepare("UPDATE records SET workflow_id=? WHERE id=?").run(value.workflowId, value.recordId);
-      touchWorkflow(value.workflowId, at);
+      const record = db.prepare(`SELECT r.id, r.summary_json FROM records r JOIN prompts p ON p.id=r.prompt_id
+        WHERE r.id=? AND p.codex_task_id=? AND p.turn_id=? AND p.expires_at>?`).get(value.recordId, value.codexTaskId, value.turnId, at) as { id: number; summary_json: string } | undefined;
+      if (!record) return { assigned: false, queued: false };
+      const also = (value.also ?? []).filter(id => id !== value.recordId && db.prepare(`SELECT 1 FROM records r JOIN prompts p ON p.id=r.prompt_id
+        WHERE r.id=? AND r.workflow_id IS NULL AND p.expires_at>? AND p.occurred_at>?`).get(id, at, at-WORKFLOW_WINDOW_MS));
+      let workflowId: number;
+      if (value.workflowId === "new") {
+        if (!also.length) return { assigned: false, queued: false };
+        const summary = parseSummary(record.summary_json);
+        workflowId = Number(db.prepare(`INSERT INTO workflows (state, prototype_json, last_seen_at, suppression, created_at, updated_at)
+          VALUES ('active', ?, ?, 'none', ?, ?)`).run(JSON.stringify({ name: summary.goal.slice(0, 120), definition: summaryText(summary).slice(0, 600) }), at, at, at).lastInsertRowid);
+      } else {
+        workflowId = value.workflowId;
+        if (workflowRow(workflowId)?.state !== "active") return { assigned: false, queued: false };
+      }
+      for (const id of [value.recordId, ...also]) db.prepare("UPDATE records SET workflow_id=? WHERE id=?").run(workflowId, id);
+      touchWorkflow(workflowId, at);
       nextCleanupAt = 0;
-      return { assigned: true, queued: queue(value.workflowId, "realtime", controls.recommendationEnabled, value.codexTaskId, value.turnId) };
+      return { assigned: true, queued: queue(workflowId, "realtime", controls.recommendationEnabled, value.codexTaskId, value.turnId) };
     });
   };
 
