@@ -70,7 +70,7 @@ test("intake, grouping and timing are scored from tool calls and the database", 
   assert.equal(group.anchor_in_top3, true);
 });
 
-const poolDir = process.env.SKILLPING_EVAL_POOL ?? "../skillping-eval/skill-pool";
+const poolDir = process.env.SKILLPING_EVAL_POOL ?? (process.env.SKILLPING_EVAL_DIR ? `${process.env.SKILLPING_EVAL_DIR}/skill-pool` : "");
 test("pool search ranks the spreadsheet Skill for a spreadsheet query", { skip: !existsSync(poolDir) && "eval pool not present" }, () => {
   const loaded = loadPool(poolDir);
   assert.ok(searchPool(loaded, "excel spreadsheet cleanup", 10).some(entry => entry.id === "anthropics/skills@xlsx"));

@@ -12,7 +12,8 @@ node eval-harness/run.mjs --out <dir> --personas P01,P06 --runs 3  # spread
 node eval-harness/run.mjs --out <dir> --score-only                 # rescore saved replays
 ```
 
-Options: `--eval <dir>` (default `../skillping-eval`), `--concurrency K`,
+The evaluation set (personas and Skill pool) is not part of this repository; pass its folder with
+`--eval <dir>` or `SKILLPING_EVAL_DIR`. Other options: `--concurrency K`,
 `--first-run K` (to add runs to an existing results dir), `--max-turns N`, `--pace` (scoring and
 Runtime pace, default `balanced`), `--sqwish` (needs `SKILLPING_SQWISH_API_KEY`),
 `--model`/`--effort` (default: the user's Codex config), `--persona-file` (one extra persona,

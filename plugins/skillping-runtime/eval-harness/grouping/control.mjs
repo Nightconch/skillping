@@ -10,7 +10,7 @@ import { scheduleTurns, meetsThreshold } from "./common.mjs";
 import { scoreRun, aggregateRun } from "./gscore.mjs";
 
 const { values: options } = parseArgs({ options: {
-  eval: { type: "string", default: "../skillping-eval" },
+  eval: { type: "string", default: process.env.SKILLPING_EVAL_DIR },
   replay: { type: "string" }, out: { type: "string" }, run: { type: "string", default: "1" }
 } });
 
@@ -38,6 +38,7 @@ function resultFromReplay(persona, saved) {
 }
 
 {
+  if (!options.eval) throw new Error("--eval <evaluation set dir> (or SKILLPING_EVAL_DIR) is required");
   const evalDir = path.resolve(options.eval);
   const personas = new Map();
   for (const half of ["astra", "neon"]) for (const file of (await readdir(path.join(evalDir, half, "personas"))).filter(f => f.endsWith(".json"))) {
