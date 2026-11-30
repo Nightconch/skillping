@@ -85,7 +85,7 @@ seeing earlier turns of the same chat), then a strategy keeps groups: `s1` full-
 assign-or-create, `s2` FTS5 shortlist plus judge and weekly review, `s3` daily 30-day regrouping
 plus an in-turn near-threshold check, `s4` per-Skill-use counting; `kw` variants add the keywords.
 `s3ship` runs the shipped regroup (`dist/grouping.js`: prompt, record cap, cards, id carry-over);
-`s3ship100`, `s3ship250` and `s3shipnone` change the cap to 100, 250 or none. `--heavy` uses the
+`s3ship100`, `s3ship150`, `s3ship250` and `s3shipnone` fix the cap at 100, 150, 250 or none. `--heavy` uses the
 4x users, `--heavier` the 8x and 16x users (X8A, X8B, X16), and `--recorder-from <dir>` reuses
 saved recorder answers so only the grouping is called.
 

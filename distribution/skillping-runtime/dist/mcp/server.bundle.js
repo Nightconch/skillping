@@ -37439,7 +37439,7 @@ async function runCodexWorker(options) {
 }
 
 // dist/grouping.js
-var REGROUP_RECORD_CAP = 150;
+var REGROUP_RECORD_CAP = 250;
 var REGROUP_CARD_CAP = 50;
 var NEAR_CHECK_GROUP_CAP = 5;
 var CARD_EXAMPLES = 3;
