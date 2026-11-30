@@ -253,7 +253,8 @@ test("the background regroup never blocks the turn, uses the turn's model and su
   const db = data.db();
   try { assert.equal(db.prepare("SELECT COUNT(*) AS n FROM records WHERE workflow_id IS NOT NULL").get().n, 1); } finally { db.close(); }
 
-  const failing = await engineFixture(t, fakeCodex({ exitCode: 1 }));
+  const failingCodex = fakeCodex({ exitCode: 1 });
+  const failing = await engineFixture(t, failingCodex);
   const turn = await failing.stage("task-a");
   await failing.handlers.record_turn({ session_id: "task-a", turn_id: turn.turn, kind: "record", summary: summary() });
   failing.advance(DAY);
@@ -263,9 +264,13 @@ test("the background regroup never blocks the turn, uses the turn's model and su
     "the turn keeps working after a failed regroup");
   const status = await failing.handlers.control({ command: "status" });
   assert.deepEqual(status.summary.health.codes, ["GROUPING_ERROR"]);
+  for (let i = 0; i < 3; i++) { await failing.stage("task-b"); await waitForBackgroundWork(failing.engine); }
+  assert.equal((await readFile(path.join(failing.root, "config.json"), "utf8")).includes("GROUPING_ERROR"), true);
+  assert.equal(failingCodex.calls.length, 3, "GROUP_RETRY: a failed regroup runs again later the same day, at most three times");
+  failing.advance(DAY);
   await failing.stage("task-b");
   await waitForBackgroundWork(failing.engine);
-  assert.equal((await readFile(path.join(failing.root, "config.json"), "utf8")).includes("GROUPING_ERROR"), true);
+  assert.equal(failingCodex.calls.length, 4, "GROUP_RETRY: the next day starts again");
 });
 
 test("a group one record short is checked in the turn and recommends in that same turn", async t => {
