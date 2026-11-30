@@ -141,7 +141,7 @@ export function createMcpServer(engine: ScoutEngine) {
   }, async (input) => toMcpResult(await handlers.stage_prompt(input)));
 
   server.registerTool("record_turn", {
-    description: "Call once after finishing the user's request in a turn with SkillPing context, using that context's session_id and turn_id. kind=record (new independent work) needs summary {goal, method, output, conditions}; follow_up and skip need only kind. On check_required, answer with belongs_to (a listed group number or null). On invalid with retry_allowed:true, correct once as instructed; otherwise continue without SkillPing. Follow recommendation_instructions when present.",
+    description: "Call once after finishing the user's request in a turn with SkillPing context, using that context's session_id and turn_id. kind=record (new independent work) needs summary {goal, method, output, conditions}; follow_up and skip need only kind. On check_required, answer with belongs_to (a listed group number, \"new\" when offered, or null) and also (listed earlier records that are the same work). On invalid with retry_allowed:true, correct once as instructed; otherwise continue without SkillPing. Follow recommendation_instructions when present.",
     inputSchema: objectRootSchema(recordTurnSchema, false)
   }, async (input) => toMcpResult(await handlers.record_turn(input)));
 
