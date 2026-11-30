@@ -1,10 +1,10 @@
 {
-  "sync_commit": "5f066e6",
+  "sync_commit": "761dbce",
   "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250) at sync_commit; product sources unchanged since. See this directory README.",
   "source_hash_format": "sha256-utf8-lf",
   "sources": {
     "src/grouping.ts": "9c224a383d736b020b1e73c538f5cbad3293a0085c09ee6cb917a66f8313ad18",
-    "src/storage.ts": "3a12515fd992f6de986e89d17ba42dfd0b1e95087d4bcc4bedc331b9cf94b994",
+    "src/storage.ts": "dd480e7b598a9a1b619c004b4a14b05a2c76b2ccf2ea280aed72ee87c258707e",
     "src/engine.ts": "2d825514a6bc82ae9488908f03b2ab0d31388c6a555dcef6f9427de6b5867a30",
     "src/privacy.ts": "7c9213b0221ba10f6b7d100bbf724d117449e18ba37dbb9cb5a0162f08876a74",
     "src/domain.ts": "410aa75bd7568655765b80159904d07015193a97bda000d7a2d6709244775356",
@@ -90,6 +90,14 @@
       "source": "src/storage.ts",
       "before": "        if (failures < REGROUP_ATTEMPTS_PER_DAY) setMeta(\"regroup_attempt_day\", snapshot.previousAttemptDay);",
       "after": "        if (failures < 0) setMeta(\"regroup_attempt_day\", snapshot.previousAttemptDay);"
+    },
+    {
+      "id": "M_UNSORTED_UNGATED",
+      "rule": "GROUP_UNSORTED_GATE",
+      "test": "once today's regroup has finished",
+      "source": "src/storage.ts",
+      "before": "    const sortedToday = meta(\"regroup_applied_day\") === localDay(at);",
+      "after": "    const sortedToday = false;"
     }
   ]
 }
