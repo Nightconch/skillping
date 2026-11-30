@@ -38411,7 +38411,8 @@ async function openStorage(options) {
     return true;
   };
   const nearCheck = (recordId, summary, task, at) => {
-    const pending = db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
+    const sortedToday = meta3("regroup_applied_day") === localDay(at);
+    const pending = sortedToday ? [] : db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
       WHERE r.workflow_id IS NULL AND r.id != ? AND p.expires_at>? AND p.occurred_at>? AND p.occurred_at<=? ORDER BY p.occurred_at, r.id`).all(recordId, at, at - WORKFLOW_WINDOW_MS, at).map((row) => ({ ...row, summary: parseSummary(row.summary_json) }));
     const groups = db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all().filter((row) => controlled(row, at)).map((row) => ({ row, members: membersFor(row.id, at) })).filter((group) => group.members.length);
     const memberSummaries = groups.flatMap((group) => group.members.map((member) => parseSummary(member.summary_json)));
@@ -38592,6 +38593,7 @@ async function openStorage(options) {
     for (const id of affected)
       touchWorkflow(id, at);
     setMeta("regroup_done_record_id", String(snapshot.maxRecordId));
+    setMeta("regroup_applied_day", snapshot.day);
     nextCleanupAt = 0;
     const grouped = fresh.reduce((sum, group) => sum + group.members.length, 0);
     return { status: "applied", groups: fresh.length, grouped, ungrouped: inputIds.length - grouped };
