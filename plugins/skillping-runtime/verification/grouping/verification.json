@@ -1,6 +1,6 @@
 {
-  "sync_commit": "dcac178bd49815000adf9c2ed340478bbf3ffb8a",
-  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250); see this directory README.",
+  "sync_commit": "fb010b4",
+  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250) at sync_commit; product sources unchanged since. See this directory README.",
   "source_hash_format": "sha256-utf8-lf",
   "sources": {
     "src/grouping.ts": "a7e0c379290937a37b42e39c41d4c7058c449871147ef9eea6208ec9ee66a3a6",

@@ -1,5 +1,5 @@
 {
-  "sync_commit": "dcac178bd49815000adf9c2ed340478bbf3ffb8a",
+  "sync_commit": "fb010b4",
   "sources": {
     "src/config.ts": "6ce7c2c815e864ba7b0b81ac5eb3612484b0a3eafb8b5c938d2b7df88e7f1cd1",
     "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
@@ -83,5 +83,5 @@
     }
   ],
   "source_hash_format": "sha256-utf8-lf",
-  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250); see this directory README."
+  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250) at sync_commit; product sources unchanged since. See this directory README."
 }
