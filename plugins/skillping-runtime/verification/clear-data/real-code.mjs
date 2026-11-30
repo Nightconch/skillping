@@ -6,6 +6,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const execute = promisify(execFile);
@@ -32,8 +33,16 @@ function invariant(rule, condition, observed) {
   }
 }
 
+// Fixture data lives in the system temp folder: under a deep checkout, the build copy's own path
+// already approaches Windows' 260-character limit, and the config's temporary write files and the
+// regroup's worker folder would pass it.
+const dataPrefix = "skillping-clear-";
+const isFixtureRoot = root => path.dirname(root) === path.resolve(tmpdir()) && path.basename(root).startsWith(dataPrefix);
+const fixtureRoots = [];
+
 async function fixture({ settings = false, fetch, spawnProcess = spawn } = {}) {
-  const root = await mkdtemp(path.join(buildRoot, "data-"));
+  const root = await mkdtemp(path.join(tmpdir(), dataPrefix));
+  fixtureRoots.push(root);
   let clock = NOW;
   const now = () => clock;
   const config = await openConfigStore(root, now);
@@ -247,7 +256,11 @@ async function lateResponse() {
     }
     data.setNow(NOW + 86_400_000);
     await data.engine.stagePrompt({ session_id: "session-A", turn_id: "late", prompt: "Implement the approved design and verify the resulting code.", cwd: runtime, model: "fixture" });
-    await started.promise;
+    const began = await Promise.race([started.promise.then(() => true), new Promise(resolve => setTimeout(() => resolve(false), 20_000))]);
+    if (!began) {
+      const health = (await data.config.refreshConfig()).health;
+      throw new Error(`FIXTURE: the daily regroup never started its Codex call (health ${JSON.stringify(health.codes)})`);
+    }
     record("regroup-in-flight");
     const result = await Promise.race([clear(data), new Promise(resolve => setTimeout(() => resolve({ status: "timeout" }), 20_000))]);
     release.resolve();
@@ -257,13 +270,15 @@ async function lateResponse() {
     fresh.close();
     invariant("NO_STALE_WRITE", result.status === "ok" && killed && !answered && counts.records === 0 && counts.groups === 0,
       { case: "late-regroup-answer", clearStatus: result.status, killed, answered, records: counts.records, groups: counts.groups });
-  } finally { release.resolve(); await waitForBackgroundWork(data.engine).catch(() => {}); await releaseIdleStorage(data.engine); }
+  } finally {
+    release.resolve(); await waitForBackgroundWork(data.engine).catch(() => {}); await releaseIdleStorage(data.engine);
+  }
 }
 
 try {
   if (scenario === "hold-gate") {
     const root = await realpath(process.argv[4]);
-    assert.ok(!path.relative(buildRoot, root).startsWith(".."), "FIXTURE: child data path");
+    assert.ok(isFixtureRoot(root), "FIXTURE: child data path");
     const config = await openConfigStore(root, () => NOW);
     const release = new Promise(resolve => process.once("message", message => { assert.equal(message.action, "release"); resolve(); }));
     await config.withDataAccess(config.readConfig().data_generation, async () => { process.send({ event: "entered" }); await release; });
@@ -279,4 +294,9 @@ try {
   console.log(JSON.stringify({ kind: error.code === "ERR_ASSERTION" && error.rule ? "invariant-failed" : "incomplete",
     scenario, rule: error.rule ?? null, error: error.message, events, stack: error.rule ? undefined : error.stack }));
   process.exitCode = 1;
+} finally {
+  for (const root of fixtureRoots) {
+    assert.ok(isFixtureRoot(root), "FIXTURE: temporary data root");
+    await rm(root, { recursive: true, force: true }).catch(() => {});
+  }
 }
