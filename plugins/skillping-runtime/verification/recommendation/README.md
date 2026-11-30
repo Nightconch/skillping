@@ -100,3 +100,7 @@ Web 超时从 `claimed_at` 开始，年龄等于 600,000ms 已过期。它不会
 ## 每日归类的源码同步（2026-11-30）
 
 推荐资格、轮次凭据、10 分钟有效期、冷却和基线静默的代码不变。夹具改为用 `addRecord` 和 `assignToGroup` 让记录在当轮归入第一组，生产入口改为 `record_turn` 的记录和临界核对答复。Workflow 不再有原型版本和项目作用域，"原型"现在是组卡片（名称和定义），领取时冻结、完成时比较的仍是它，`final-eligibility` 场景去掉了 scope 和 version 两种变化。`FINAL_ELIGIBILITY` 的锚点随 `finallyEligible` 的新参数更新。
+
+## 0.2.0 版本号（2026-12-01）
+
+发布 0.2.0 时 `src/mcp/server.ts` 只改了对外报告的版本号，`package-lock.json` 只改了根包版本，推荐相关代码和依赖不变。确认旧映射报 `SOURCE_MAPPING_STALE` 后只更新了这两个指纹，规则、模型和场景不变。

@@ -14,7 +14,7 @@ const post = async (route, body) => {
   return payload;
 };
 
-const server = new Server({ name: "skillping-runtime", version: "0.1.2" }, { capabilities: { tools: {} } });
+const server = new Server({ name: "skillping-runtime", version: "0.2.0" }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => post("/list"));
 server.setRequestHandler(CallToolRequestSchema, request =>
   post("/call", { name: request.params.name, arguments: request.params.arguments }));

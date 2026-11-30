@@ -37301,7 +37301,7 @@ async function withCodexAppServer(options, work) {
   } };
   try {
     await client.request("initialize", {
-      clientInfo: { name: "skillping", title: "SkillPing", version: "0.1.2" },
+      clientInfo: { name: "skillping", title: "SkillPing", version: "0.2.0" },
       capabilities: { experimentalApi: true }
     });
     await send({ method: "initialized", params: {} });
@@ -40012,7 +40012,7 @@ function createMcpServer(engine) {
   const handlers = createHandlers(engine);
   const server = new McpServer({
     name: "skillping-runtime",
-    version: "0.1.2"
+    version: "0.2.0"
   });
   server.registerTool("stage_prompt", {
     description: "Hook-only UserPromptSubmit boundary. The host supplies session_id, turn_id, prompt, cwd and model as strings. Do not call manually or invent host values; record_turn uses the IDs supplied by the Hook.",

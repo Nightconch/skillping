@@ -48,3 +48,7 @@ rtk proxy node --test scripts/check-grouping.mjs
 ## 范围与限制
 
 检查证明给定输入下的整理、上限和核对行为，不评价模型分得准不准。归类准确度、准时推荐和成本由 `eval-harness/` 用真实模型回放评测集衡量，记录上限在 8 倍、16 倍用户上的效果由 `eval-harness/grouping/` 的离线比拼衡量。
+
+## 0.2.0 版本号（2026-12-01）
+
+发布 0.2.0 时 `package-lock.json` 只改了根包版本，依赖不变。只更新了它的指纹，归类规则和反例不变。

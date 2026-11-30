@@ -98,3 +98,7 @@ distinct episode、distinct task、AND 门槛、时间窗口、scope 和推荐�
 ## 每日归类的源码同步（2026-11-30）
 
 每轮提取 v6、复核 v3 和逐轮匹配已替换为 `record_turn` 记录、每日重分组和当轮临界核对。计数改为按 `records` 统计，门槛、窗口、去重、开关、档位和反馈的含义不变。`M_TASK_ROWCOUNT`、`M_WINDOW_INCLUSIVE` 和 `M_RECOMMENDATION_OFF` 的锚点改到新的计数和排队代码；`M_RETRY_NEW_EPISODE` 更名为 `M_RETRY_NEW_RECORD`。分组不再有项目作用域，原 `M_PROJECT_CROSS_SCOPE` 及其 scope 检查随之删除，改为检查不同工作区的记录计入同一组。重分组、上限、继承和迁移由 [归类验证](../grouping/README.md) 负责。
+
+## 0.2.0 版本号（2026-12-01）
+
+发布 0.2.0 时 `package-lock.json` 只改了根包版本，依赖不变。只更新了它的指纹，计数规则和反例不变。
