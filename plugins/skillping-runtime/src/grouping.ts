@@ -8,6 +8,11 @@ import { z } from "zod";
  * while bounding each call to about 15k input tokens; 150 and 100 lost accuracy.
  */
 export const REGROUP_RECORD_CAP = 250;
+/**
+ * Daily regroup attempts after failures: a failed call (in the 2026-11-30 evaluation, 5 of 312 were
+ * Codex startup timeouts) may run again on a later request the same day.
+ */
+export const REGROUP_ATTEMPTS_PER_DAY = 3;
 /** Most earlier-group cards one regroup call sees. */
 export const REGROUP_CARD_CAP = 50;
 /** Most groups shown in one in-turn near-threshold check. */

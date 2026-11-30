@@ -5,7 +5,7 @@ import { hasPromptExcerpt } from "./privacy.js";
 import { finishRecommendationSchema, groupCardSchema, recommendationUnavailableReasonSchema, type GroupCardFields } from "./domain.js";
 import { RECOMMENDATION_PACES, RECOMMENDATION_WINDOW_DAYS, type RecommendationPace } from "./config.js";
 import {
-  NEAR_CHECK_GROUP_CAP, NEAR_CHECK_MIN_SIMILARITY, NEAR_CHECK_UNSORTED_CAP, REGROUP_RECORD_CAP, carryOverIds, cardExamples, inheritedFrom,
+  NEAR_CHECK_GROUP_CAP, NEAR_CHECK_MIN_SIMILARITY, NEAR_CHECK_UNSORTED_CAP, REGROUP_ATTEMPTS_PER_DAY, REGROUP_RECORD_CAP, carryOverIds, cardExamples, inheritedFrom,
   keywordIndex, selectRegroupInput, summaryText, workSummarySchema,
   type GroupCard, type GroupRecord, type NearCheck, type RegroupGroup, type RegroupInput, type WorkSummary
 } from "./grouping.js";
@@ -92,6 +92,8 @@ export type Storage = {
   regroupDue(day: string): Promise<boolean>;
   beginRegroup(day: string, cap?: number): Promise<RegroupSnapshot | undefined>;
   applyRegroup(snapshot: RegroupSnapshot, groups: RegroupGroup[]): Promise<RegroupOutcome>;
+  /** A regroup whose call failed may run again on a later request the same day, up to the daily attempts. */
+  releaseFailedRegroup(snapshot: RegroupSnapshot): Promise<void>;
   applyWorkflowFeedback(value: { action: WorkflowFeedback; codexTaskId: string; workflowId?: number; dispatchId?: number; changedAt: number }): Promise<boolean | "user_refusal" | "not_covered">;
   cancelOpenDispatches(finishedAt: number): Promise<void>;
   retryUnverifiedDispatch(dispatchId: number, at: number): Promise<boolean>;
@@ -869,6 +871,15 @@ export async function openStorage(options: { filename: string; now: () => number
     async beginRegroup(day, cap = REGROUP_RECORD_CAP) {
       cleanup();
       return withBusyRetry(() => transaction(() => regroupSnapshot(day, cap)));
+    },
+    async releaseFailedRegroup(snapshot) {
+      await withBusyRetry(() => transaction(() => {
+        if (meta("regroup_attempt_day") !== snapshot.day) return;
+        const [day, count] = (meta("regroup_failures") ?? "").split(":");
+        const failures = day === snapshot.day ? Number(count) + 1 : 1;
+        setMeta("regroup_failures", `${snapshot.day}:${failures}`);
+        if (failures < REGROUP_ATTEMPTS_PER_DAY) setMeta("regroup_attempt_day", snapshot.previousAttemptDay);
+      }));
     },
     async applyRegroup(snapshot, groups) {
       return withBusyRetry(() => applyRegroupOnce(snapshot, groups));

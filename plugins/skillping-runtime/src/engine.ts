@@ -657,11 +657,13 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     const controller = new AbortController();
     regroupController = controller;
     const job = (async () => {
+      let snapshot: Awaited<ReturnType<Storage["beginRegroup"]>>;
       try {
         const store = await getStorage();
         if (!await store.regroupDue(day)) return;
-        const snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
+        snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
         if (!snapshot) return;
+        const taken = snapshot;
         const answer = await runCodexWorker({ dataDir: deps.dataDir, spawnProcess: deps.spawnProcess, model, signal: controller.signal,
           prompt: regroupPrompt(snapshot.input, RECOMMENDATION_WINDOW_DAYS), schema: REGROUP_OUTPUT_SCHEMA,
           startWorker: work => withDataGeneration(generation, work),
@@ -669,13 +671,17 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
             const config = await latestConfig();
             return config === undefined || config.clear_pending === true || config.data_generation !== generation || config.detection_enabled !== true;
           } });
-        const groups = sanitizeRegroup(answer, snapshot.input.records.map(record => record.id), snapshot.input.cards.map(card => card.id));
+        const groups = sanitizeRegroup(answer, taken.input.records.map(record => record.id), taken.input.cards.map(card => card.id));
         await withDataGeneration(generation, async () => {
-          await (await openStorageInsideGate()).applyRegroup(snapshot, groups);
+          await (await openStorageInsideGate()).applyRegroup(taken, groups);
         });
         await recordSuccess("grouping", generation);
       } catch (error) {
         if (error === dataOperationCancelled || controller.signal.aborted) return;
+        if (snapshot) {
+          const failed = snapshot;
+          await withDataGeneration(generation, async () => (await openStorageInsideGate()).releaseFailedRegroup(failed)).catch(() => {});
+        }
         await recordHealthFailure("grouping", "GROUPING_ERROR", generation);
       }
     })();

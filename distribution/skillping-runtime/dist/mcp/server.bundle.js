@@ -4688,17 +4688,17 @@ var require_core = __commonJS({
         metaSchema = JSON.parse(JSON.stringify(metaSchema));
         for (const jsonPointer of keywordsJsonPointers) {
           const segments = jsonPointer.split("/").slice(1);
-          let keywords = metaSchema;
+          let keywords2 = metaSchema;
           for (const seg of segments)
-            keywords = keywords[seg];
+            keywords2 = keywords2[seg];
           for (const key in rules) {
             const rule = rules[key];
             if (typeof rule != "object")
               continue;
             const { $data } = rule.definition;
-            const schema2 = keywords[key];
+            const schema2 = keywords2[key];
             if ($data && schema2)
-              keywords[key] = schemaOrData(schema2);
+              keywords2[key] = schemaOrData(schema2);
           }
         }
         return metaSchema;
@@ -37440,8 +37440,11 @@ async function runCodexWorker(options) {
 
 // dist/grouping.js
 var REGROUP_RECORD_CAP = 250;
+var REGROUP_ATTEMPTS_PER_DAY = 3;
 var REGROUP_CARD_CAP = 50;
 var NEAR_CHECK_GROUP_CAP = 5;
+var NEAR_CHECK_UNSORTED_CAP = 5;
+var NEAR_CHECK_MIN_SIMILARITY = 0.06;
 var CARD_EXAMPLES = 3;
 var workSummarySchema = external_exports.strictObject({
   goal: external_exports.string().trim().min(3).max(300).describe("What the work achieves, generalised (no names, private details, paths or quotes)."),
@@ -37582,13 +37585,50 @@ function inheritedFrom(old, members2) {
   const set2 = new Set(members2);
   return [...old].filter(([, oldMembers]) => oldMembers.length > 0 && oldMembers.filter((member) => set2.has(member)).length * 2 >= oldMembers.length).map(([id]) => id);
 }
-function nearCheckText(cards) {
+function nearCheckText(check2) {
+  const unsorted = check2.unsorted.map((record2) => `- R${record2.id} (${record2.day}): ${summaryText(record2.summary)}`).join("\n");
+  const answer = [
+    "belongs_to: the group number this work belongs to (for G12 use 12)",
+    check2.canStartGroup ? '"new" when it is none of the groups but is the same work as some listed records' : "",
+    "or null.",
+    check2.unsorted.length ? "Also send also: the numbers of listed records that are the same work as this one (for R7 use 7), or []." : ""
+  ].filter(Boolean).join(", ").replace(", or null.,", ", or null.");
   return [
-    "SkillPing check: is the work you just recorded the same reusable work as one of these groups of the user's earlier work?",
+    "SkillPing check: is the work you just recorded the same reusable work as earlier work of this user?",
     GROUPING_RULES,
-    cards.map(cardText).join("\n"),
-    "Call record_turn again with the same session_id and turn_id and belongs_to set to that group's number (for G12 use 12), or belongs_to: null when none is the same work."
-  ].join("\n\n");
+    check2.cards.length ? `Groups:
+${check2.cards.map(cardText).join("\n")}` : "",
+    unsorted ? `Earlier records not yet in any group:
+${unsorted}` : "",
+    `Call record_turn again with the same session_id and turn_id and ${answer}`
+  ].filter(Boolean).join("\n\n");
+}
+var STOPWORDS = new Set("the and for with from into onto that this these those than then them their there each per via use using used make made create creates produce produces prepare prepares provide based given from about over under within without while only also any all are was were been being have has had can could should would will may might must one two new same other".split(" "));
+var stem = (word) => word.replace(/(?:ing|ed|es|s)$/u, "") || word;
+function keywords(summary) {
+  const text2 = [summary.goal, summary.method, summary.output, summary.conditions].join(" ").toLowerCase();
+  const words = (text2.match(/[a-z][a-z0-9]{2,}/gu) ?? []).filter((word) => !STOPWORDS.has(word)).map(stem);
+  const han = [...text2.matchAll(new RegExp("\\p{Script=Han}+", "gu"))].flatMap(([run]) => Array.from({ length: Math.max(0, run.length - 1) }, (_, i) => run.slice(i, i + 2)));
+  return /* @__PURE__ */ new Set([...words, ...han]);
+}
+function keywordIndex(summaries) {
+  const sets = summaries.map(keywords);
+  const df = /* @__PURE__ */ new Map();
+  for (const set2 of sets)
+    for (const word of set2)
+      df.set(word, (df.get(word) ?? 0) + 1);
+  const idf = (word) => Math.log(1 + sets.length / (df.get(word) ?? 1));
+  const norm = sets.map((set2) => Math.sqrt([...set2].reduce((sum, word) => sum + idf(word) ** 2, 0)));
+  return {
+    similarity(a, b) {
+      const [small, large] = sets[a].size < sets[b].size ? [sets[a], sets[b]] : [sets[b], sets[a]];
+      let shared = 0;
+      for (const word of small)
+        if (large.has(word))
+          shared += idf(word) ** 2;
+      return norm[a] && norm[b] ? shared / (norm[a] * norm[b]) : 0;
+    }
+  };
 }
 
 // dist/history-import.js
@@ -37916,7 +37956,11 @@ var recordTurnSchema = external_exports.union([
     kind: external_exports.enum(["follow_up", "skip"]).describe("follow_up: more detail, a fix, retry or format change to work already requested in this chat. skip: no reusable work, SkillPing controls, credentials or secrets."),
     summary: workSummarySchema.optional()
   }),
-  external_exports.strictObject({ ...turnIds, belongs_to: external_exports.number().int().positive().nullable().describe("Answer to check_required: the group number this work belongs to, or null.") })
+  external_exports.strictObject({
+    ...turnIds,
+    belongs_to: external_exports.union([external_exports.number().int().positive(), external_exports.literal("new"), external_exports.null()]).describe('Answer to check_required: the group number this work belongs to, "new" when offered, or null.'),
+    also: external_exports.array(external_exports.union([external_exports.number().int().positive(), external_exports.string().regex(/^R?\d{1,15}$/u)])).transform((items) => items.map((item) => typeof item === "number" ? item : Number(item.replace("R", "")))).optional().describe("Listed earlier records that are the same work as this one.")
+  })
 ]);
 var recommendationUnavailableReasonSchema = external_exports.enum([
   "tools_missing",
@@ -38366,17 +38410,40 @@ async function openStorage(options) {
       VALUES(?,?,?,'pending',1,?)`).run(id, task, source, at);
     return true;
   };
-  const nearGroups = (task, at) => {
-    const rows = db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all();
-    return rows.filter((row) => controlled(row, at)).flatMap((row) => {
-      const members2 = membersFor(row.id, at);
-      if (!members2.length)
-        return [];
-      const tasks = new Set(members2.map((member) => member.codex_task_id));
-      return meetsCurrentThreshold({ episode_count: members2.length + 1, task_count: tasks.size + Number(!tasks.has(task)) }) ? [cardOf(row, at)] : [];
-    }).sort((a, b) => b.size - a.size || a.id - b.id).slice(0, NEAR_CHECK_GROUP_CAP);
+  const nearCheck = (recordId, summary, task, at) => {
+    const pending = db.prepare(`SELECT r.id, r.summary_json, p.codex_task_id, p.occurred_at FROM records r JOIN prompts p ON p.id=r.prompt_id
+      WHERE r.workflow_id IS NULL AND r.id != ? AND p.expires_at>? AND p.occurred_at>? AND p.occurred_at<=? ORDER BY p.occurred_at, r.id`).all(recordId, at, at - WORKFLOW_WINDOW_MS, at).map((row) => ({ ...row, summary: parseSummary(row.summary_json) }));
+    const groups = db.prepare("SELECT * FROM workflows WHERE state='active' ORDER BY id").all().filter((row) => controlled(row, at)).map((row) => ({ row, members: membersFor(row.id, at) })).filter((group) => group.members.length);
+    const memberSummaries = groups.flatMap((group) => group.members.map((member) => parseSummary(member.summary_json)));
+    const index = keywordIndex([summary, ...pending.map((row) => row.summary), ...memberSummaries]);
+    const shortlist = pending.map((row, i) => ({ row, score: index.similarity(0, 1 + i) })).filter((item) => item.score >= NEAR_CHECK_MIN_SIMILARITY).sort((a, b) => b.score - a.score).slice(0, NEAR_CHECK_UNSORTED_CAP).map((item) => item.row);
+    const meets = (count, tasks) => meetsCurrentThreshold({ episode_count: count, task_count: (/* @__PURE__ */ new Set([...tasks, task])).size });
+    const shortTasks = new Set(shortlist.map((row) => row.codex_task_id));
+    let offset = 1 + pending.length;
+    const near = [];
+    for (const group of groups) {
+      const scores = group.members.map((_, i) => index.similarity(0, offset + i));
+      offset += group.members.length;
+      const tasks = new Set(group.members.map((member) => member.codex_task_id));
+      const direct = meets(group.members.length + 1, tasks);
+      const score = Math.max(0, ...scores);
+      const withUnsorted = shortlist.length > 0 && score >= NEAR_CHECK_MIN_SIMILARITY && meets(group.members.length + 1 + shortlist.length, /* @__PURE__ */ new Set([...tasks, ...shortTasks]));
+      if (direct || withUnsorted)
+        near.push({ card: cardOf(group.row, at), direct, score });
+    }
+    near.sort((a, b) => Number(b.direct) - Number(a.direct) || b.score - a.score || b.card.size - a.card.size);
+    const cards = near.slice(0, NEAR_CHECK_GROUP_CAP);
+    const canStartGroup = shortlist.length > 0 && meets(1 + shortlist.length, shortTasks);
+    const needsUnsorted = canStartGroup || cards.some((item) => !item.direct);
+    if (!cards.length && !canStartGroup)
+      return null;
+    return {
+      cards: cards.map((item) => item.card),
+      canStartGroup,
+      unsorted: needsUnsorted ? shortlist.map((row) => ({ id: row.id, day: localDay(row.occurred_at), summary: row.summary })) : []
+    };
   };
-  const addRecordOnce = async (value, readControls, nearCheck) => {
+  const addRecordOnce = async (value, readControls, withCheck) => {
     if (!workSummarySchema.safeParse(value.summary).success || hasPromptExcerpt(value.summary, value.prompt))
       throw new StorageError("DB_UNAVAILABLE");
     if (!(await readControls()).detectionEnabled || closed)
@@ -38392,7 +38459,7 @@ async function openStorage(options) {
       const existing = db.prepare(`SELECT r.id FROM prompts p JOIN records r ON r.prompt_id=p.id
         WHERE p.codex_task_id = ? AND p.turn_id = ? AND p.message_id = ''`).get(value.codex_task_id, value.turn_id);
       if (existing)
-        return { record_id: existing.id, created: false, near: [] };
+        return { record_id: existing.id, created: false, near: null };
       if (value.source === "realtime" && value.workspace_path) {
         const linked = db.prepare(`SELECT r.id, p.workspace_path, p.body FROM prompts p JOIN records r ON r.prompt_id = p.id
           WHERE p.codex_task_id = ? AND p.source = 'realtime' AND p.expires_at > ? ORDER BY p.id DESC`).all(value.codex_task_id, options.now());
@@ -38400,7 +38467,7 @@ async function openStorage(options) {
           if (!prior.workspace_path || workspaceKey(prior.workspace_path) !== workspaceKey(value.workspace_path))
             continue;
           if (prior.body === value.prompt) {
-            return { record_id: prior.id, created: false, near: [] };
+            return { record_id: prior.id, created: false, near: null };
           }
         }
       }
@@ -38412,7 +38479,7 @@ async function openStorage(options) {
       return {
         record_id: recordId,
         created: true,
-        near: nearCheck && controls.recommendationEnabled ? nearGroups(value.codex_task_id, options.now()) : []
+        near: withCheck && controls.recommendationEnabled ? nearCheck(recordId, value.summary, value.codex_task_id, options.now()) : null
       };
     });
   };
@@ -38422,15 +38489,29 @@ async function openStorage(options) {
       return { assigned: false, queued: false };
     return transaction(() => {
       const at = options.now();
-      const record2 = db.prepare(`SELECT r.id FROM records r JOIN prompts p ON p.id=r.prompt_id
+      const record2 = db.prepare(`SELECT r.id, r.summary_json FROM records r JOIN prompts p ON p.id=r.prompt_id
         WHERE r.id=? AND p.codex_task_id=? AND p.turn_id=? AND p.expires_at>?`).get(value.recordId, value.codexTaskId, value.turnId, at);
-      const row = workflowRow(value.workflowId);
-      if (!record2 || row?.state !== "active")
+      if (!record2)
         return { assigned: false, queued: false };
-      db.prepare("UPDATE records SET workflow_id=? WHERE id=?").run(value.workflowId, value.recordId);
-      touchWorkflow(value.workflowId, at);
+      const also = (value.also ?? []).filter((id) => id !== value.recordId && db.prepare(`SELECT 1 FROM records r JOIN prompts p ON p.id=r.prompt_id
+        WHERE r.id=? AND r.workflow_id IS NULL AND p.expires_at>? AND p.occurred_at>?`).get(id, at, at - WORKFLOW_WINDOW_MS));
+      let workflowId;
+      if (value.workflowId === "new") {
+        if (!also.length)
+          return { assigned: false, queued: false };
+        const summary = parseSummary(record2.summary_json);
+        workflowId = Number(db.prepare(`INSERT INTO workflows (state, prototype_json, last_seen_at, suppression, created_at, updated_at)
+          VALUES ('active', ?, ?, 'none', ?, ?)`).run(JSON.stringify({ name: summary.goal.slice(0, 120), definition: summaryText(summary).slice(0, 600) }), at, at, at).lastInsertRowid);
+      } else {
+        workflowId = value.workflowId;
+        if (workflowRow(workflowId)?.state !== "active")
+          return { assigned: false, queued: false };
+      }
+      for (const id of [value.recordId, ...also])
+        db.prepare("UPDATE records SET workflow_id=? WHERE id=?").run(workflowId, id);
+      touchWorkflow(workflowId, at);
       nextCleanupAt = 0;
-      return { assigned: true, queued: queue(value.workflowId, "realtime", controls.recommendationEnabled, value.codexTaskId, value.turnId) };
+      return { assigned: true, queued: queue(workflowId, "realtime", controls.recommendationEnabled, value.codexTaskId, value.turnId) };
     });
   };
   const regroupSnapshot = (day, cap) => {
@@ -38686,6 +38767,17 @@ async function openStorage(options) {
     async beginRegroup(day, cap = REGROUP_RECORD_CAP) {
       cleanup();
       return withBusyRetry(() => transaction(() => regroupSnapshot(day, cap)));
+    },
+    async releaseFailedRegroup(snapshot) {
+      await withBusyRetry(() => transaction(() => {
+        if (meta3("regroup_attempt_day") !== snapshot.day)
+          return;
+        const [day, count] = (meta3("regroup_failures") ?? "").split(":");
+        const failures = day === snapshot.day ? Number(count) + 1 : 1;
+        setMeta("regroup_failures", `${snapshot.day}:${failures}`);
+        if (failures < REGROUP_ATTEMPTS_PER_DAY)
+          setMeta("regroup_attempt_day", snapshot.previousAttemptDay);
+      }));
     },
     async applyRegroup(snapshot, groups) {
       return withBusyRetry(() => applyRegroupOnce(snapshot, groups));
@@ -39473,13 +39565,15 @@ async function createScoutEngine(deps) {
     const controller = new AbortController();
     regroupController = controller;
     const job = (async () => {
+      let snapshot;
       try {
         const store = await getStorage();
         if (!await store.regroupDue(day))
           return;
-        const snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
+        snapshot = await withDataGeneration(generation, () => store.beginRegroup(day));
         if (!snapshot)
           return;
+        const taken = snapshot;
         const answer = await runCodexWorker({
           dataDir: deps.dataDir,
           spawnProcess: deps.spawnProcess,
@@ -39493,14 +39587,19 @@ async function createScoutEngine(deps) {
             return config2 === void 0 || config2.clear_pending === true || config2.data_generation !== generation || config2.detection_enabled !== true;
           }
         });
-        const groups = sanitizeRegroup(answer, snapshot.input.records.map((record2) => record2.id), snapshot.input.cards.map((card) => card.id));
+        const groups = sanitizeRegroup(answer, taken.input.records.map((record2) => record2.id), taken.input.cards.map((card) => card.id));
         await withDataGeneration(generation, async () => {
-          await (await openStorageInsideGate()).applyRegroup(snapshot, groups);
+          await (await openStorageInsideGate()).applyRegroup(taken, groups);
         });
         await recordSuccess("grouping", generation);
       } catch (error62) {
         if (error62 === dataOperationCancelled || controller.signal.aborted)
           return;
+        if (snapshot) {
+          const failed = snapshot;
+          await withDataGeneration(generation, async () => (await openStorageInsideGate()).releaseFailedRegroup(failed)).catch(() => {
+          });
+        }
         await recordHealthFailure("grouping", "GROUPING_ERROR", generation);
       }
     })();
@@ -39558,8 +39657,13 @@ async function createScoutEngine(deps) {
     if (current.phase === "check") {
       if (!("belongs_to" in input2))
         return correction(key, current, "INVALID_INPUT", "This turn is already recorded. Answer the check with belongs_to: a group number from the check, or null.");
-      if (input2.belongs_to !== null && !current.checkGroups?.includes(input2.belongs_to)) {
-        return correction(key, current, "UNKNOWN_GROUP", `belongs_to must be one of ${current.checkGroups?.join(", ") || "the listed groups"}, or null.`);
+      const offered = [...current.checkGroups ?? [], ...current.checkCanStart ? ["new"] : []];
+      if (input2.belongs_to !== null && !offered.includes(input2.belongs_to)) {
+        return correction(key, current, "UNKNOWN_GROUP", `belongs_to must be one of ${offered.join(", ") || "the listed groups"}, or null.`);
+      }
+      const also = (input2.also ?? []).filter((id) => current.checkUnsorted?.includes(id));
+      if (also.length !== (input2.also ?? []).length) {
+        return correction(key, current, "UNKNOWN_GROUP", `also may only list ${current.checkUnsorted?.join(", ") || "no records"}.`);
       }
       current.phase = "processing";
       if (input2.belongs_to === null) {
@@ -39568,7 +39672,7 @@ async function createScoutEngine(deps) {
       }
       try {
         const store = await getStorage();
-        const { queued } = await store.assignToGroup({ recordId: current.recordId, workflowId: input2.belongs_to, codexTaskId: sessionId, turnId }, () => turnControls(key, current));
+        const { queued } = await store.assignToGroup({ recordId: current.recordId, workflowId: input2.belongs_to, also, codexTaskId: sessionId, turnId }, () => turnControls(key, current));
         await recordSuccess("storage");
         if (!await turnEligible(key, current)) {
           discard(key);
@@ -39621,10 +39725,12 @@ async function createScoutEngine(deps) {
         discard(key);
         return { status: "ignored" };
       }
-      if (result.near.length) {
+      if (result.near) {
         current.phase = "check";
         current.recordId = result.record_id;
-        current.checkGroups = result.near.map((card) => card.id);
+        current.checkGroups = result.near.cards.map((card) => card.id);
+        current.checkUnsorted = result.near.unsorted.map((record2) => record2.id);
+        current.checkCanStart = result.near.canStartGroup;
         return { status: "check_required", instructions: nearCheckText(result.near) };
       }
       rememberTurn(key, current, false);
@@ -39911,7 +40017,7 @@ function createMcpServer(engine) {
     inputSchema: stagePromptSchema
   }, async (input2) => toMcpResult(await handlers.stage_prompt(input2)));
   server.registerTool("record_turn", {
-    description: "Call once after finishing the user's request in a turn with SkillPing context, using that context's session_id and turn_id. kind=record (new independent work) needs summary {goal, method, output, conditions}; follow_up and skip need only kind. On check_required, answer with belongs_to (a listed group number or null). On invalid with retry_allowed:true, correct once as instructed; otherwise continue without SkillPing. Follow recommendation_instructions when present.",
+    description: `Call once after finishing the user's request in a turn with SkillPing context, using that context's session_id and turn_id. kind=record (new independent work) needs summary {goal, method, output, conditions}; follow_up and skip need only kind. On check_required, answer with belongs_to (a listed group number, "new" when offered, or null) and also (listed earlier records that are the same work). On invalid with retry_allowed:true, correct once as instructed; otherwise continue without SkillPing. Follow recommendation_instructions when present.`,
     inputSchema: objectRootSchema(recordTurnSchema, false)
   }, async (input2) => toMcpResult(await handlers.record_turn(input2)));
   server.registerTool("claim_dispatch", {
