@@ -14,7 +14,8 @@ export const REGROUP_CARD_CAP = 50;
 export const NEAR_CHECK_GROUP_CAP = 5;
 /** Most not-yet-grouped records shown in one in-turn check, and the keyword similarity they need. */
 export const NEAR_CHECK_UNSORTED_CAP = 5;
-export const NEAR_CHECK_MIN_SIMILARITY = 0.1;
+// Keeps 85% of same-work pairs and 10% of different-work pairs on the evaluation records; Codex decides.
+export const NEAR_CHECK_MIN_SIMILARITY = 0.06;
 const CARD_EXAMPLES = 3;
 
 export const workSummarySchema = z.strictObject({

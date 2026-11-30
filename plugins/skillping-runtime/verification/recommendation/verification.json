@@ -1,11 +1,11 @@
 {
-  "sync_commit": "60c43a6",
+  "sync_commit": "ebc86e0",
   "sources": {
     "src/storage.ts": "2e05b67b009147f9e47eb785fd5bd3a6dbc44e61798d8d222b6d1cc9067555a8",
-    "src/engine.ts": "3452d36b7e44f6e648ef286eefa2bbc71a77f42311758b1a882b5f1c7c1fb185",
+    "src/engine.ts": "c3239d6df8e6d9b950444fb4f2b2d70e4a9157ecdf684a84fdb95a908b0c00c8",
     "src/domain.ts": "410aa75bd7568655765b80159904d07015193a97bda000d7a2d6709244775356",
     "src/config.ts": "6ce7c2c815e864ba7b0b81ac5eb3612484b0a3eafb8b5c938d2b7df88e7f1cd1",
-    "src/mcp/server.ts": "494f41633e024c98370b2797c435998cf84be0bca68f7bed3b26cf10e262fcdd",
+    "src/mcp/server.ts": "63b488c78c477abd2784e8ab0ceae408b5e618a6de89b622f6b4632d83a71fb7",
     "package-lock.json": "b17ee1494a9e3d60729d1dc441e14a562866adbb42feb0328a26c2cd69b6d5d2"
   },
   "rules": {

@@ -39,7 +39,7 @@ const completeDecision = (output: DecisionOutput) =>
   output.answers.every(answer => answer.status === "judged");
 const recordInstructions = (ids: string) => [
   `SkillPing: after you have finished the user's request, call record_turn once with ${ids} and kind:`,
-  `- "record": new independent work, including short requests understood from this chat ("same as last time"), with summary {goal, method, output, conditions}: the reusable job, worded as you would describe any request of this kind, in short general English; leave out dates, names, file names, one-time values, private details, paths and quotes. Work that involves people, such as screening résumés, is still work.`,
+  `- "record": new independent work, including short requests understood from this chat ("same as last time"), with summary {goal, method, output, conditions} in short general English, without names, private details, paths or quotes. Work that involves people, such as screening résumés, is still work.`,
   `- "follow_up": more detail, a fix, a retry or a format change to work already requested in this chat.`,
   `- "skip": chit-chat, a question without a reusable method, a SkillPing control, or a request carrying credentials or secrets.`,
   `Answer a check_required result the same way, follow recommendation_instructions when present, and otherwise say nothing about SkillPing.`
