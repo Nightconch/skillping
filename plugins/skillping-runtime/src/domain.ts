@@ -28,7 +28,11 @@ export const recordTurnSchema = z.union([
   z.strictObject({ ...turnIds, kind: z.literal("record").describe("New independent work, including short requests understood from this chat."), summary: workSummarySchema }),
   z.strictObject({ ...turnIds, kind: z.enum(["follow_up", "skip"]).describe("follow_up: more detail, a fix, retry or format change to work already requested in this chat. skip: no reusable work, SkillPing controls, credentials or secrets."),
     summary: workSummarySchema.optional() }),
-  z.strictObject({ ...turnIds, belongs_to: z.number().int().positive().nullable().describe("Answer to check_required: the group number this work belongs to, or null.") })
+  z.strictObject({ ...turnIds,
+    belongs_to: z.union([z.number().int().positive(), z.literal("new"), z.null()]).describe("Answer to check_required: the group number this work belongs to, \"new\" when offered, or null."),
+    also: z.array(z.union([z.number().int().positive(), z.string().regex(/^R?\d{1,15}$/u)]))
+      .transform(items => items.map(item => typeof item === "number" ? item : Number(item.replace("R", "")))).optional()
+      .describe("Listed earlier records that are the same work as this one.") })
 ]);
 export type RecordTurnInput = z.infer<typeof recordTurnSchema>;
 

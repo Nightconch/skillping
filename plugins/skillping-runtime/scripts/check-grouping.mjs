@@ -308,6 +308,65 @@ test("a group one record short is checked in the turn and recommends in that sam
   assert.equal(declined.recommendation_instructions, undefined, "a different piece of work stays unassigned and quiet");
 });
 
+test("records the daily regroup has not sorted yet join the in-turn check, so the threshold turn still recommends", async t => {
+  // The regroup leaves everything alone, as when today's regroup has not finished.
+  const data = await engineFixture(t, fakeCodex({ answer: () => ({ groups: [] }) }));
+  const record = async (task, work = summary()) => {
+    const { turn } = await data.stage(task);
+    await waitForBackgroundWork(data.engine);
+    return { turn, result: await data.handlers.record_turn({ session_id: task, turn_id: turn, kind: "record", summary: work }) };
+  };
+  await record("task-a");
+  await record("task-b", { goal: "Write release notes for a mobile app version", method: "List user-facing changes by feature and fix",
+    output: "Release announcement text", conditions: "" });
+  assert.equal((await record("task-b")).result.status, "accepted", "two records are not yet the pace");
+  const db = data.db();
+  try { assert.equal(db.prepare("SELECT COUNT(*) AS n FROM records WHERE workflow_id IS NULL").get().n, 3); } finally { db.close(); }
+  const { turn, result } = await record("task-c");
+  assert.equal(result.status, "check_required", "GROUP_UNSORTED: two similar unsorted records reach the pace together with this one");
+  assert.match(result.instructions, /Earlier records not yet in any group:\n- R1 /u);
+  assert.doesNotMatch(result.instructions, /- R2 /u, "GROUP_UNSORTED: dissimilar unsorted work is not listed");
+  assert.match(result.instructions, /"new" when it is none of the groups/u);
+  const unlisted = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, belongs_to: "new", also: [2] });
+  assert.equal(unlisted.code, "UNKNOWN_GROUP", "GROUP_UNSORTED: only listed records can join");
+  const started = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, belongs_to: "new", also: ["R1", 3] });
+  assert.equal(started.status, "accepted");
+  assert.ok(started.recommendation_instructions, "GROUP_UNSORTED: the new group reaches the pace in this turn and recommends");
+  const after = data.db();
+  try {
+    const rows = after.prepare("SELECT id, workflow_id FROM records ORDER BY id").all();
+    assert.equal(rows[0].workflow_id, rows[3].workflow_id);
+    assert.equal(rows[2].workflow_id, rows[3].workflow_id);
+    assert.notEqual(rows[0].workflow_id, null);
+    assert.equal(rows[1].workflow_id, null, "the release notes stay unsorted");
+  } finally { after.close(); }
+});
+
+test("an existing group short by more than one can be completed with similar unsorted records in the turn", async t => {
+  const data = await engineFixture(t, fakeCodex({ answer: () => ({ groups: [] }) }), { recommendation_pace: "balanced" });
+  const ids = [];
+  for (const task of ["task-a", "task-b", "task-a", "task-b"]) {
+    const { turn } = await data.stage(task);
+    await waitForBackgroundWork(data.engine);
+    await data.handlers.record_turn({ session_id: task, turn_id: turn, kind: "record", summary: summary() });
+    ids.push(turn);
+  }
+  // Two records are in a group; the other two arrived after the last regroup.
+  const db = data.db();
+  try {
+    const group = Number(db.prepare(`INSERT INTO workflows (state,prototype_json,last_seen_at,suppression,created_at,updated_at)
+      VALUES('active',?,?,'none',?,?)`).run(JSON.stringify({ name: "Sales export cleaning", definition: "Cleaning sales exports" }), NOW, NOW, NOW).lastInsertRowid);
+    db.prepare("UPDATE records SET workflow_id=? WHERE id IN (1,2)").run(group);
+  } finally { db.close(); }
+  const { turn } = await data.stage("task-c");
+  await waitForBackgroundWork(data.engine);
+  const check = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, kind: "record", summary: summary() });
+  assert.equal(check.status, "check_required", "GROUP_UNSORTED: the group is checked though it is two records short");
+  assert.match(check.instructions, /- G1 "Sales export cleaning" \(2 records\)/u);
+  const yes = await data.handlers.record_turn({ session_id: "task-c", turn_id: turn, belongs_to: 1, also: [3, 4] });
+  assert.ok(yes.recommendation_instructions, "GROUP_UNSORTED: five records in three chats recommend in this turn");
+});
+
 test("a wrong id is a correctable error, and summaries keep the work but not private details", async t => {
   const data = await engineFixture(t, fakeCodex({ answer: everyRecordOneGroup }));
   const { turn } = await data.stage("chat-1", "Screen these résumés for the backend role against our hiring rubric");
