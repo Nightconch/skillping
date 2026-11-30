@@ -8,8 +8,9 @@
 // --heavy replaces the personas with the merged heavy users of heavy.mjs (H1-H3); --heavier with
 // the 8x and 16x users (X8A, X8B, X16). --recorder-from <dir> reads saved recorder answers
 // (<dir>/<persona>.json, as written under recorder/<run>/) instead of calling the recorder; a
-// shifted copy's turn reuses its original's answer. Strategies s3ship, s3ship100, s3ship250 and
-// s3shipnone run the shipped regroup (dist/grouping.js) with record caps 150, 100, 250 and none.
+// shifted copy's turn reuses its original's answer. Strategy s3ship runs the shipped regroup
+// (dist/grouping.js) with its record cap; s3ship100, s3ship150, s3ship250 and s3shipnone fix the
+// cap at 100, 150, 250 or none (the 2026-11-30 cap test's s3ship ran with the then-default 150).
 // Strategies s3w7 and s3w7c regroup a 7-day window (s3w7c also shows cards of groups without a
 // record in that window); records the regroup leaves out keep their group. The *plain variants
 // drop such records, as the first 7-day runs did.
@@ -73,6 +74,7 @@ const FACTORIES = {
   s3: () => dailyRegroup(), s3w7: () => dailyRegroup({ windowDays: 7, keepUngrouped: true }), s3w7c: () => dailyRegroup({ windowDays: 7, cards: true, keepUngrouped: true }),
   s3w7plain: () => dailyRegroup({ windowDays: 7 }), s3w7cplain: () => dailyRegroup({ windowDays: 7, cards: true }), s4: () => skillUse({ pool, poolDir }),
   s3ship: () => shippedRegroup({ grouping }), s3ship100: () => shippedRegroup({ grouping, cap: 100 }),
+  s3ship150: () => shippedRegroup({ grouping, cap: 150 }),
   s3ship250: () => shippedRegroup({ grouping, cap: 250 }), s3shipnone: () => shippedRegroup({ grouping, cap: Infinity })
 };
 const strategies = options.strategies.split(","), intakes = options.intakes.split(","), runs = options.runs.split(",");

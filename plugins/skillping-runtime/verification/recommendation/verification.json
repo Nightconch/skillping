@@ -1,5 +1,5 @@
 {
-  "sync_commit": "38c9c6cb8f6797644884141fd4c8a1c5233b516d",
+  "sync_commit": "dcac178bd49815000adf9c2ed340478bbf3ffb8a",
   "sources": {
     "src/storage.ts": "f984b132a4e353a45e2d115397766a46a15b3e60f2f765fc232f5a23968f1238",
     "src/engine.ts": "89ab20a76322390628ad80ce6af01c3ccb5145c04cb39ed0dd8e72a6b9208585",
@@ -106,5 +106,5 @@
     }
   ],
   "source_hash_format": "sha256-utf8-lf",
-  "sync_note": "Reviewed uncommitted workflow batching changes on this base; see this directory README and matching/decisions.tsv. The base commit alone does not contain the implementation."
+  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250); see this directory README."
 }

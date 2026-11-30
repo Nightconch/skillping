@@ -2,8 +2,12 @@
 // the daily regroup prompt with its record cap, answer cleanup and id carry-over by overlap.
 import { z } from "zod";
 
-/** Most records one regroup call sees; older records keep their group and appear through cards. */
-export const REGROUP_RECORD_CAP = 150;
+/**
+ * Most records one regroup call sees; older records keep their group and appear through cards.
+ * Tuned on 8x and 16x users (eval-harness/grouping, 2026-11-30): 250 keeps the uncapped accuracy
+ * while bounding each call to about 15k input tokens; 150 and 100 lost accuracy.
+ */
+export const REGROUP_RECORD_CAP = 250;
 /** Most earlier-group cards one regroup call sees. */
 export const REGROUP_CARD_CAP = 50;
 /** Most groups shown in one in-turn near-threshold check. */

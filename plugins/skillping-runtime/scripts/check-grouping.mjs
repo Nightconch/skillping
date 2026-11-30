@@ -111,7 +111,7 @@ test("the regroup sees every record up to the cap, then the newest records plus 
   assert.deepEqual(capped.cards.map(item => item.id), [1], "GROUP_CAP: a group whose records are all older appears as a card");
   assert.match(regroupPrompt(capped, 30), /4 most recent records/);
   assert.match(regroupPrompt(capped, 30), /- G1 "group 1"/);
-  assert.equal(REGROUP_RECORD_CAP, 150);
+  assert.equal(REGROUP_RECORD_CAP, 250);
 });
 
 test("regroup answers keep only known records and cards, each used once", () => {
