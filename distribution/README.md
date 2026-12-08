@@ -111,7 +111,8 @@ Tell Codex what you want:
 | --- | --- |
 | View status | Show SkillPing status |
 | Get recommendations sooner | Set SkillPing to eager |
-| Pause recommendations | Turn off SkillPing recommendations |
+| Pause recommendations for a while | Pause SkillPing recommendations until tomorrow |
+| Turn recommendations off | Turn off SkillPing recommendations |
 | Skip the current request | Don't record this request |
 | Stop recommendations for a kind of work | Don't recommend this kind of work again |
 | Delete records | Clear all SkillPing data |
@@ -122,7 +123,7 @@ Clearing records requires a separate confirmation. Enter `$skillping-help` for a
 ## Privacy and costs
 
 - Eligible request text and work summaries are stored locally as plaintext for 30 days. SkillPing cleans up expired records while it runs.
-- You can turn detection and recommendations off separately, or clear records after confirmation. Clearing keeps switches, recommendation pace, and model connection settings, including the API key.
+- You can turn detection and recommendations off separately or pause them for a while, and clear records after confirmation. A pause ends by itself at the stated time; a request without a length pauses until tomorrow. Clearing ends any pause and keeps switches, recommendation pace, and model connection settings, including the API key.
 - Recording, the daily regrouping, and recommendations use Codex model usage. The regrouping runs once a day as a separate background Codex call using the model of your current chat; it never delays your answer. Skill searches need shell and internet access through Codex.
 - With Sqwish enabled, the initial check sends your current request text. Sqwish usage is billed separately.
 

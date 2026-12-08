@@ -119,7 +119,7 @@ codex plugin add skillping@skillping
 <a id="uninstall"></a>
 ## 卸载
 
-卸载保留本机记录和设置。需要删除记录时，先在 Codex 中说“清空 SkillPing 全部数据”，收到提示后再单独回复“确认清空”。清空保留开关、推荐档位和模型连接设置，包括 API Key。独立备份需自行删除。
+卸载保留本机记录和设置。需要删除记录时，先在 Codex 中说“清空 SkillPing 全部数据”，收到提示后再单独回复“确认清空”。清空会结束暂停，保留开关、推荐档位和模型连接设置，包括 API Key。独立备份需自行删除。
 
 退出 Codex Desktop 和正在运行的 Codex CLI 会话后，在 PowerShell 中运行：
 
