@@ -91,7 +91,7 @@ export async function withCodexAppServer<T>(options: {
 
   try {
     await client.request("initialize", {
-      clientInfo: { name: "skillping", title: "SkillPing", version: "0.2.0" },
+      clientInfo: { name: "skillping", title: "SkillPing", version: "0.2.1" },
       capabilities: { experimentalApi: true },
     });
     await send({ method: "initialized", params: {} });

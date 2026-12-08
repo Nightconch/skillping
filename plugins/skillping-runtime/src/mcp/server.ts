@@ -132,7 +132,7 @@ export function createMcpServer(engine: ScoutEngine) {
   const handlers = createHandlers(engine);
   const server = new McpServer({
     name: "skillping-runtime",
-    version: "0.2.0"
+    version: "0.2.1"
   });
 
   server.registerTool("stage_prompt", {

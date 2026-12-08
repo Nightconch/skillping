@@ -5,8 +5,8 @@
     "src/engine.ts": "f4c9bd97e0d2ffb9289d3c397bde7050dd3fc96e4153452ccc486e4a1617caed",
     "src/domain.ts": "5d3d1c051b6431e21b5f9c7c9ec693dcd9634a3ffc956bee24ef774e50f56d29",
     "src/config.ts": "adc890ddefdc840b6f77610cd0e7666bb0982c52ec09fe7eb81a36a212c83c31",
-    "src/mcp/server.ts": "bddbe627c3b715bf5e2b57864cfd89d2ae3da63325b3e199a97dd40068ff3cd0",
-    "package-lock.json": "68c702ccc63e7332934dce9668bad769a8d7190512513c6168183718983de71e"
+    "src/mcp/server.ts": "b63c552c68a9fdc632b3dae5b24c41f05268c21467e12d116732681734b77221",
+    "package-lock.json": "88e0b0c1697aebfd45ae4196da1fa67c62464d3a2933e61c0a69f1f972ae123c"
   },
   "rules": {
     "WEB_CONTRACT": {

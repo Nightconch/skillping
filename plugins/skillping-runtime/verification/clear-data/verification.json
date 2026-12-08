@@ -5,7 +5,7 @@
     "src/engine.ts": "f4c9bd97e0d2ffb9289d3c397bde7050dd3fc96e4153452ccc486e4a1617caed",
     "src/storage.ts": "dd480e7b598a9a1b619c004b4a14b05a2c76b2ccf2ea280aed72ee87c258707e",
     "src/domain.ts": "5d3d1c051b6431e21b5f9c7c9ec693dcd9634a3ffc956bee24ef774e50f56d29",
-    "package-lock.json": "68c702ccc63e7332934dce9668bad769a8d7190512513c6168183718983de71e"
+    "package-lock.json": "88e0b0c1697aebfd45ae4196da1fa67c62464d3a2933e61c0a69f1f972ae123c"
   },
   "tools": {
     "tlc": {
