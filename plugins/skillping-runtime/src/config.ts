@@ -60,6 +60,8 @@ const configSchema = z.object({
   schema_version: z.literal(1),
   detection_enabled: z.boolean(),
   recommendation_enabled: z.boolean(),
+  detection_paused_until: z.number().int().nonnegative().nullable().default(null),
+  recommendation_paused_until: z.number().int().nonnegative().nullable().default(null),
   recommendation_pace: recommendationPaceSchema.default("balanced"),
   decision_model: decisionModelConfigSchema.default(() => decisionModelConfigSchema.parse({})),
   intro_seen: z.boolean(),
@@ -79,6 +81,37 @@ const importProgressSchema = z.strictObject({
 });
 
 export type ScoutConfig = z.infer<typeof configSchema>;
+
+// A switch is on when enabled and outside a timed pause; a pause ends by itself at its time.
+const paused = (until: number | null, now: number) => until !== null && until > now;
+export const detectionActive = (config: ScoutConfig, now: number) =>
+  config.detection_enabled && !paused(config.detection_paused_until, now);
+export const recommendationsActive = (config: ScoutConfig, now: number) =>
+  detectionActive(config, now) && config.recommendation_enabled && !paused(config.recommendation_paused_until, now);
+
+export const pauseLengthSchema = {
+  hours: z.number().int().min(1).max(24 * 30).optional().describe("Pause length in hours: 半天 = 12, 一天 = 24."),
+  until: z.enum(["tomorrow", "next_week"]).optional().describe("Pause until local midnight tomorrow or next Monday.")
+};
+export type PauseLength = { hours?: number | undefined; until?: "tomorrow" | "next_week" | undefined };
+
+/** End of a pause; with no length given the pause lasts until the start of tomorrow, local time. */
+export function pauseEndsAt(length: PauseLength, now: number): number {
+  if (length.hours !== undefined) return now + length.hours * 60 * 60 * 1000;
+  const end = new Date(now);
+  end.setHours(0, 0, 0, 0);
+  end.setDate(end.getDate() + (length.until === "next_week" ? 7 - (end.getDay() + 6) % 7 : 1));
+  return end.getTime();
+}
+
+/** Plain local time for replies: 今天 18:30, 明天 00:00 or 12月14日 00:00. */
+export function describeTime(at: number, now: number): string {
+  const startOfDay = (value: number) => new Date(value).setHours(0, 0, 0, 0);
+  const end = new Date(at);
+  const days = Math.round((startOfDay(at) - startOfDay(now)) / (24 * 60 * 60 * 1000));
+  const day = days === 0 ? "今天" : days === 1 ? "明天" : `${end.getMonth() + 1}月${end.getDate()}日`;
+  return `${day} ${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+}
 export type ImportProgress = z.infer<typeof importProgressSchema>;
 export type DiagnosticComponent = z.infer<typeof componentSchema>;
 export type DiagnosticCode = z.infer<typeof codeSchema>;
@@ -88,6 +121,8 @@ const defaultConfig = (): ScoutConfig => ({
   schema_version: 1,
   detection_enabled: true,
   recommendation_enabled: true,
+  detection_paused_until: null,
+  recommendation_paused_until: null,
   recommendation_pace: "balanced",
   decision_model: decisionModelConfigSchema.parse({}),
   intro_seen: false,
@@ -217,6 +252,7 @@ export async function openConfigStore(dataDir: string, now: () => number) {
     await refreshConfigNow();
     const next = configSchema.parse(mutator(readConfig()));
     next.decision_revision = config.decision_revision + Number(next.detection_enabled !== config.detection_enabled ||
+      next.detection_paused_until !== config.detection_paused_until ||
       JSON.stringify(next.decision_model) !== JSON.stringify(config.decision_model));
     if (isDeepStrictEqual(next, config)) return readConfig();
     try {
@@ -446,7 +482,7 @@ export async function openConfigStore(dataDir: string, now: () => number) {
       await serialize(() => updateConfigNow(current => {
         if (current.data_generation !== expected.dataGeneration || current.clear_pending !== true) throw new Error("CLEAR_CONFIRMATION_STALE");
         return { ...current, clear_pending: false, data_generation: current.data_generation + 1,
-          next_cleanup_at: null, health: defaultConfig().health };
+          detection_paused_until: null, recommendation_paused_until: null, next_cleanup_at: null, health: defaultConfig().health };
       }));
       commitExclusive();
     } catch (error) {

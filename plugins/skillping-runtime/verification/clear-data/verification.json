@@ -1,10 +1,10 @@
 {
-  "sync_commit": "761dbce",
+  "sync_commit": "75350ac",
   "sources": {
-    "src/config.ts": "6ce7c2c815e864ba7b0b81ac5eb3612484b0a3eafb8b5c938d2b7df88e7f1cd1",
-    "src/engine.ts": "2d825514a6bc82ae9488908f03b2ab0d31388c6a555dcef6f9427de6b5867a30",
+    "src/config.ts": "adc890ddefdc840b6f77610cd0e7666bb0982c52ec09fe7eb81a36a212c83c31",
+    "src/engine.ts": "f4c9bd97e0d2ffb9289d3c397bde7050dd3fc96e4153452ccc486e4a1617caed",
     "src/storage.ts": "dd480e7b598a9a1b619c004b4a14b05a2c76b2ccf2ea280aed72ee87c258707e",
-    "src/domain.ts": "410aa75bd7568655765b80159904d07015193a97bda000d7a2d6709244775356",
+    "src/domain.ts": "5d3d1c051b6431e21b5f9c7c9ec693dcd9634a3ffc956bee24ef774e50f56d29",
     "package-lock.json": "68c702ccc63e7332934dce9668bad769a8d7190512513c6168183718983de71e"
   },
   "tools": {
@@ -45,7 +45,7 @@
       "scenario": "retention",
       "source": "src/config.ts",
       "anchor": "return { ...current, clear_pending: false, data_generation: current.data_generation + 1",
-      "promise": "Successful clearing preserves user controls and model connection settings."
+      "promise": "Successful clearing preserves user controls and model connection settings and ends any timed pause."
     }
   },
   "mutations": [
@@ -83,5 +83,5 @@
     }
   ],
   "source_hash_format": "sha256-utf8-lf",
-  "sync_note": "Reviewed against the record-based grouping (record_turn, daily regroup, record cap 250) at sync_commit; product sources unchanged since. See this directory README."
+  "sync_note": "Reviewed at sync_commit plus the timed pause (pause_detection / pause_recommendations; detection and recommendation gates now also honour a pause that ends by itself, and clearing ends a pause). See this directory README."
 }

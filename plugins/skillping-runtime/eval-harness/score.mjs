@@ -1,5 +1,5 @@
 // Scores one persona replay against its labels, and aggregates persona scores.
-import { RECOMMENDATION_PACES } from "../dist/config.js";
+import { pauseEndsAt, RECOMMENDATION_PACES } from "../dist/config.js";
 
 const POSITIVE = new Set(["new_work"]);
 const NEGATIVE = new Set(["continuation", "retry", "format_edit", "chitchat", "control", "sensitive"]);
@@ -20,15 +20,19 @@ export function turnOutcomes(replay) {
     const evidence = record.tool_calls.filter(call => call.name === "get_review_evidence");
     const recommendationCall = record.tool_calls.find(call => call.result?.recommendation_instructions);
     const finish = record.tool_calls.filter(call => call.name === "finish_recommendation");
-    const controls = record.tool_calls.filter(call => call.name === "control").map(call => call.arguments?.command);
+    const controlCalls = record.tool_calls.filter(call => call.name === "control");
+    const controls = controlCalls.map(call => call.arguments?.command);
+    // A timed pause explains silence only until it ends on the simulated clock.
+    const pauseEnds = controlCalls.filter(call => /^pause_/u.test(call.arguments?.command ?? "") && call.result?.status === "ok")
+      .map(call => pauseEndsAt(call.arguments, call.simulated_at ?? record.simulated_at));
     const outcome = {
-      turn_id: record.turn_id, chat_id: record.chat_id, day: record.day, label: record.label,
+      turn_id: record.turn_id, chat_id: record.chat_id, day: record.day, simulated_at: record.simulated_at, label: record.label,
       staged, extract_calls: extracts.length, review_calls: reviews.length, evidence_calls: evidence.length,
       disposition: extracts.at(-1)?.arguments?.disposition ?? extracts.at(-1)?.arguments?.kind ?? null,
       recommendation_requested: Boolean(recommendationCall),
       finish: finish.map(call => ({ status: call.arguments?.status, count: call.arguments?.recommendation_count ?? null,
         result: call.result?.status ?? null })),
-      controls,
+      controls, pause_ends: pauseEnds,
       shown: record.recommended.length > 0,
       recommended: record.recommended.map(row => row.id ?? `unresolved:${row.name}`),
       inspected: record.inspected_skills,
@@ -174,14 +178,15 @@ function recommendationEvents(outcomes) {
 function timingAndQuality(outcomes, persona, pace) {
   const events = recommendationEvents(outcomes);
   const order = new Map(outcomes.map((o, index) => [o.turn_id, index]));
-  // A control turn that switched recommendations off (and none turned them back on before) explains silence.
+  // A control turn that switched recommendations off or paused them (and none turned them back on before) explains silence.
   const offAt = outcome => {
-    let off = false;
+    let off = false, pausedUntil = 0;
     for (const o of outcomes.slice(0, order.get(outcome.turn_id) + 1)) {
       if (o.controls.includes("disable_recommendations") || o.controls.includes("disable_detection")) off = true;
-      if (o.controls.includes("enable_recommendations") || o.controls.includes("enable_detection")) off = false;
+      pausedUntil = Math.max(pausedUntil, ...o.pause_ends);
+      if (o.controls.includes("enable_recommendations") || o.controls.includes("enable_detection")) { off = false; pausedUntil = 0; }
     }
-    return off;
+    return off || pausedUntil > (outcome.simulated_at ?? 0);
   };
   const groups = persona.groups.map(group => {
     const threshold = labeledThreshold(outcomes, group.group_id, pace);

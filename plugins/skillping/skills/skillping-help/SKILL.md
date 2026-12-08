@@ -17,8 +17,9 @@ Write a concise product guide in the user's language. Use this structure, locali
 | --- | --- |
 | 查看开关、档位和记录情况 | 查看 SkillPing 状态 |
 | 调整推荐节奏 | 把 SkillPing 调成积极档 / 均衡档 / 谨慎档 |
-| 暂停或恢复记录 | 关闭 SkillPing 检测 / 开启 SkillPing 检测 |
-| 暂停或恢复推荐 | 关闭 SkillPing 推荐 / 开启 SkillPing 推荐 |
+| 关闭或恢复记录 | 关闭 SkillPing 检测 / 开启 SkillPing 检测 |
+| 暂停推荐一段时间，到点自动恢复 | 推荐先关半天 / 暂停到明天 / 这周别提醒 |
+| 关闭或恢复推荐 | 关闭 SkillPing 推荐 / 开启 SkillPing 推荐 |
 | 跳过这次请求 | 这次不要记录 |
 | 暂停这类推荐 30 天 | 先不用这个 |
 | 停止这类推荐 | 以后别推荐这类 |
@@ -30,4 +31,4 @@ End with one short data note: accepted requests are stored locally as plaintext;
 
 If help returns `unavailable`, say the current pace could not be read once, then show qualitative pace descriptions in a two-column table and explain the controls. Include numerical conditions only when supplied by Runtime; do not invent a current pace or successful setting change. Diagnostic details are for an explicit troubleshooting request.
 
-If the user also explicitly requests an action, use the existing `skillping` control Skill for that action and its safeguards. Pace IDs are `eager` (积极), `balanced` (均衡), and `cautious` (谨慎). Disabling recommendations keeps detection separate; changing pace preserves records and existing topic feedback. For topic feedback, ask which work they mean when needed, using ordinary language. `invalidate_workflow` marks a grouping as wrong but does not reorganize old records. `reopen_covered_workflow` removes only the pause caused by existing Skill coverage, preserving a separate refusal or cooldown. Help and pace changes do not search or replay old requests. These are internal routing rules, not extra help paragraphs.
+If the user also explicitly requests an action, use the existing `skillping` control Skill for that action and its safeguards. Pace IDs are `eager` (积极), `balanced` (均衡), and `cautious` (谨慎). Disabling or pausing recommendations keeps detection separate; a pause without a length lasts until tomorrow; changing pace preserves records and existing topic feedback. For topic feedback, ask which work they mean when needed, using ordinary language. `invalidate_workflow` marks a grouping as wrong but does not reorganize old records. `reopen_covered_workflow` removes only the pause caused by existing Skill coverage, preserving a separate refusal or cooldown. Help and pace changes do not search or replay old requests. These are internal routing rules, not extra help paragraphs.
