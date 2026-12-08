@@ -1,8 +1,8 @@
 import { access, realpath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { openConfigStore, RECOMMENDATION_PACES, RECOMMENDATION_WINDOW_DAYS, recommendationPaceSchema,
-  type ScoutConfig, type DiagnosticCode, type DiagnosticComponent, type HealthWarning } from "./config.js";
+import { describeTime, detectionActive, openConfigStore, pauseEndsAt, RECOMMENDATION_PACES, RECOMMENDATION_WINDOW_DAYS, recommendationPaceSchema,
+  recommendationsActive, type ScoutConfig, type DiagnosticCode, type DiagnosticComponent, type HealthWarning } from "./config.js";
 import { importCodexHistory } from "./history-import.js";
 import { hasPrivateDetail, hasPromptExcerpt, isExternalContentSafe } from "./privacy.js";
 import { decideQuestions, type DecisionOutput } from "./decisions.js";
@@ -91,6 +91,10 @@ const keyFor = (sessionId: string, turnId: string) => `${sessionId}\0${turnId}`;
 const hookIdentifiers = (input: StagePromptInput) => `session_id=${JSON.stringify(input.session_id)} turn_id=${JSON.stringify(input.turn_id)}`;
 const isNonBlank = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
 const isStandaloneUnnamedControl = (text: string) => /^(?:pause|resume)\s+recommendations?(?:\s*(?:[,;，；]\s*)?(?:(?:but\s+)?keep(?:ing)?\s+detection(?:\s+(?:enabled|on))?|但继续保持\s*detection))?\s*[.!。]?$/iu.test(text);
+// Short timed-pause requests such as "推荐提醒先关半天" or "pause recommendations for an hour".
+const isTimedPause = (text: string) =>
+  text.length <= 24 && /(?:推荐|提醒|提示|检测|scout).*(?:先关|暂停|先停|停用|关掉)|(?:先关|暂停|先停|别提醒|关掉).*(?:推荐|提醒|提示|检测|scout)|^这周别提醒/iu.test(text) ||
+  /^(?:pause|mute|snooze)\s+(?:scout\s+)?(?:recommendations?|detection|reminders?)\s+(?:for|until)\b/iu.test(text);
 const isShortOneTurnOptOut = (text: string) => /^(?:(?:skip|ignore|exclude|(?:do\s+not|don't)\s+(?:use|record|analy[sz]e|track))\s+(?:this(?:\s+current)?|the\s+current)\s+(?:request|turn|task|prompt|time)(?:\s+(?:from|for|in|with)\s+(?:the\s+)?(?:scout\s+)?(?:observations?|tracking|detection|recommendations?|log))?|keep\s+(?:this(?:\s+current)?|the\s+current)\s+(?:request|turn|task|prompt)\s+out(?:\s+of\s+(?:scout\s+)?(?:observations?|tracking|detection|recommendations?))?)\s*[.!。]?$/iu.test(text);
 const isControlPrompt = (prompt: string) => {
   if (/\$skillping\b/iu.test(prompt)) return true;
@@ -109,6 +113,7 @@ const isControlPrompt = (prompt: string) => {
     "mutescoutrecommendationswhileleavingdetectionenabled"
   ]).has(compact)) return true;
   if (isStandaloneUnnamedControl(text)) return true;
+  if (isTimedPause(text)) return true;
   return /^(?:(?:enable|disable|pause|resume|mute|unmute|open|close)\s+scout(?:\s+(?:detection|recommendations?|tracking))?|turn\s+scout(?:\s+(?:detection|recommendations?|tracking))?\s+(?:on|off)|(?:重新)?(?:开启|关闭|暂停|恢复)\s*scout\s*(?:检测|推荐|记录|分析|功能)?)\s*[.!。]?$/iu.test(text);
 };
 const isOptOut = (prompt: string) => {
@@ -152,11 +157,11 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
   };
   const detectionEnabled = async () => {
     const config = await latestConfig();
-    return config?.detection_enabled === true && config.clear_pending !== true && !operations.blocked;
+    return config !== undefined && detectionActive(config, deps.now()) && config.clear_pending !== true && !operations.blocked;
   };
   const dispatchEnabled = async () => {
     const config = await latestConfig();
-    return config?.detection_enabled === true && config.recommendation_enabled === true && config.clear_pending !== true && !operations.blocked;
+    return config !== undefined && recommendationsActive(config, deps.now()) && config.clear_pending !== true && !operations.blocked;
   };
   const staged = new Map<string, StagedPrompt>();
   const turnReceipts = new Map<string, TurnReceipt>();
@@ -166,10 +171,10 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
   let dataGeneration = configStore.readConfig().data_generation;
 
   const controlsFromConfig = (config: ScoutConfig | undefined, key: string, current: StagedPrompt) => {
-    const eligible = config?.detection_enabled === true && config.clear_pending !== true &&
+    const eligible = config !== undefined && detectionActive(config, deps.now()) && config.clear_pending !== true &&
       config.data_generation === dataGeneration && !operations.blocked && staged.get(key) === current && !skippedTurns.has(key) &&
       !current.decisionController.signal.aborted && deps.now() - current.occurredAt < STAGING_TTL_MS;
-    return { detectionEnabled: eligible, recommendationEnabled: eligible && config?.recommendation_enabled === true };
+    return { detectionEnabled: eligible, recommendationEnabled: eligible && recommendationsActive(config, deps.now()) };
   };
   const turnControls = async (key: string, current: StagedPrompt) => controlsFromConfig(await latestConfig(),key,current);
   const turnEligible = async (key: string, current: StagedPrompt) => (await turnControls(key,current)).detectionEnabled;
@@ -325,12 +330,21 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     return {
       detection_enabled: config.detection_enabled,
       recommendation_enabled: config.recommendation_enabled,
+      detection_paused_until: pausedUntil(config.detection_enabled, config.detection_paused_until),
+      recommendation_paused_until: pausedUntil(config.recommendation_enabled, config.recommendation_paused_until),
       recommendation_pace: config.recommendation_pace,
       health: { state: config.health.state, codes: [...new Set(Object.values(config.health.codes))].sort() },
       import_state: importState,
       counts
     };
   };
+
+  const pausedUntil = (enabled: boolean, until: number | null) =>
+    enabled && until !== null && until > deps.now() ? describeTime(until, deps.now()) : null;
+  const pauseNote = (summary: ScoutStatus) => [
+    summary.detection_paused_until ? `检测暂停到${summary.detection_paused_until}` : "",
+    summary.recommendation_paused_until ? `推荐暂停到${summary.recommendation_paused_until}` : ""
+  ].filter(Boolean).map(note => `${note}，到时自动恢复。`).join("");
 
   const cancelOpenDispatches = async () => {
     const databaseExists = storage !== undefined || await access(path.join(deps.dataDir, "scout.sqlite")).then(() => true, () => false);
@@ -348,6 +362,12 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
         : `${label}仍为关闭；旧 Dispatch 清理暂不可用，未重新开启。`,
       summary: await status(),
     };
+  };
+
+  const stopDetectionWork = () => {
+    for (const key of [...staged.keys()]) discard(key);
+    turnReceipts.clear();
+    regroupController?.abort();
   };
 
   const control = async (input: ControlInput): Promise<ControlResult> => {
@@ -369,7 +389,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       confirmation = { sessionId: input.session_id, token: randomBytes(32).toString("hex"), expiresAt: deps.now() + STAGING_TTL_MS,
         generation: operations.generation, dataGeneration: config.data_generation, clearPending: config.clear_pending === true };
       return { status: "confirmation_required", confirmation_token: confirmation.token, expires_at: confirmation.expiresAt,
-        message: "将清空 SkillPing 全部证据、冷却、静默、导入进度、诊断及本机数据密钥。保留检测和推荐开关、推荐档位、首次介绍偏好、模型连接设置（含 API Key）及无业务内容的协调文件。应用无法恢复。请在当前控制流程中明确回复‘确认清空’。" };
+        message: "将清空 SkillPing 全部证据、冷却、静默、导入进度、诊断及本机数据密钥。保留检测和推荐开关、推荐档位、首次介绍偏好、模型连接设置（含 API Key）及无业务内容的协调文件；限时暂停随之结束。应用无法恢复。请在当前控制流程中明确回复‘确认清空’。" };
     }
     if (input.command === "confirm_clear") {
       const current = confirmation;
@@ -414,7 +434,8 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
           return { status: "unavailable", code, message: "首次介绍偏好无法保存；现有配置已保留。", summary: await status() };
         }
       }
-      return { status: "ok", message: "SkillPing 状态已读取。", summary: await status(), ...(onboarding ? { onboarding } : {}) };
+      const summary = await status();
+      return { status: "ok", message: `SkillPing 状态已读取。${pauseNote(summary)}`, summary, ...(onboarding ? { onboarding } : {}) };
     }
     if (input.command === "set_recommendation_pace") {
       const pace = input.pace;
@@ -547,6 +568,33 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
         return { status: "unavailable", code: error instanceof StorageError ? error.code : "DB_UNAVAILABLE", message: "反馈未应用；现有记录已保留。" };
       }
     }
+    if (input.command === "pause_detection" || input.command === "pause_recommendations") {
+      const field = input.command === "pause_detection" ? "detection" : "recommendation";
+      const label = field === "detection" ? "检测" : "推荐";
+      const until = pauseEndsAt(input, deps.now());
+      const current = await latestConfig() ?? configStore.readConfig();
+      if (!current[`${field}_enabled`]) return { status: "ok", message: `${label}已是关闭状态，未设置暂停；需要时可以开启${label}。`, summary: await status() };
+      try {
+        await configStore.updateConfig(config => ({ ...config, [`${field}_paused_until`]: until }));
+      } catch (error) {
+        const code = error instanceof Error && error.message === "CONFIG_INVALID" ? "CONFIG_INVALID" : "CONFIG_WRITE_FAILED";
+        return { status: "unavailable", code, message: "暂停未设置；现有配置已保留。" };
+      }
+      if (field === "detection") stopDetectionWork();
+      const ends = describeTime(until, deps.now());
+      const unset = input.hours === undefined && input.until === undefined ? "没说暂停多久，先" : "";
+      const message = field === "detection"
+        ? `${unset}暂停检测到${ends}，期间不记录新工作，也不推荐；到时自动恢复。`
+        : `${unset}暂停推荐到${ends}，到时自动恢复；期间照常记录，不会丢失。`;
+      try {
+        await cancelOpenDispatches();
+      } catch (error) {
+        await recordFailure(error);
+        return { status: "unavailable", code: error instanceof StorageError ? error.code : "DB_UNAVAILABLE",
+          message: `${message}但旧推荐暂时没能清理。`, summary: await status() };
+      }
+      return { status: "ok", message, summary: await status() };
+    }
     const changes = {
       enable_detection: ["detection_enabled", true, "检测已开启。"],
       disable_detection: ["detection_enabled", false, "检测已关闭。"],
@@ -563,17 +611,15 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
       }
     }
     try {
-      await configStore.updateConfig((config) => ({ ...config, [field]: value }));
+      // Turning a switch on or off ends its timed pause.
+      const pause = field === "detection_enabled" ? "detection_paused_until" : "recommendation_paused_until";
+      await configStore.updateConfig((config) => ({ ...config, [field]: value, [pause]: null }));
     } catch (error) {
       const code = error instanceof Error && error.message === "CONFIG_INVALID" ? "CONFIG_INVALID" : "CONFIG_WRITE_FAILED";
       return { status: "unavailable", code, message: "设置未更改；现有配置已保留。" };
     }
     if (!value) {
-      if (field === "detection_enabled") {
-        for (const key of [...staged.keys()]) discard(key);
-        turnReceipts.clear();
-        regroupController?.abort();
-      }
+      if (field === "detection_enabled") stopDetectionWork();
       try {
         await cancelOpenDispatches();
       } catch (error) {
@@ -586,7 +632,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
   const stageLocally = (input: StagePromptInput, config: ScoutConfig | undefined) => {
     discardExpired();
     if (!isNonBlank(input.session_id) || !isNonBlank(input.turn_id) || !isNonBlank(input.prompt) ||
-      !isNonBlank(input.cwd) || !isNonBlank(input.model) || config?.detection_enabled !== true || config.clear_pending === true || operations.blocked || input.prompt.includes("scout_internal") ||
+      !isNonBlank(input.cwd) || !isNonBlank(input.model) || config === undefined || !detectionActive(config, deps.now()) || config.clear_pending === true || operations.blocked || input.prompt.includes("scout_internal") ||
       isControlPrompt(input.prompt) || isOptOut(input.prompt) || hasExplicitSkill(input.prompt) || hasCredential(input.prompt)) {
       return undefined;
     }
@@ -617,7 +663,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
     if (signal.aborted) return {};
     const config = await latestConfig();
     if (signal.aborted) return {};
-    if (config?.detection_enabled === true && config.clear_pending !== true) startRegroup(input.model);
+    if (config !== undefined && detectionActive(config, deps.now()) && config.clear_pending !== true) startRegroup(input.model);
     const local = stageLocally(input,config);
     if (!local || !config) return {};
     const {key,current} = local;
@@ -669,7 +715,7 @@ export async function createScoutEngine(deps: EngineDeps): Promise<ScoutEngine> 
           startWorker: work => withDataGeneration(generation, work),
           workerCancelled: async () => {
             const config = await latestConfig();
-            return config === undefined || config.clear_pending === true || config.data_generation !== generation || config.detection_enabled !== true;
+            return config === undefined || config.clear_pending === true || config.data_generation !== generation || !detectionActive(config, deps.now());
           } });
         const groups = sanitizeRegroup(answer, taken.input.records.map(record => record.id), taken.input.cards.map(card => card.id));
         await withDataGeneration(generation, async () => {

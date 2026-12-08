@@ -56,6 +56,7 @@ stateDiagram-v2
 | 30天窗口 | `countsFor`、`currentEvidence`、`claimOnce`、`cleanup` | prompt.occurred_at 必须位于 `(now−30天, now]`，且 expires_at 严格大于 now。检查等于下界、下界前后1ms、未来请求、过期相等和相等后1ms。 |
 | 跨项目 | `countsFor`、`claimOnce` | 不同工作区的同类记录计入同一组，达标那一轮在自己的工作区领取。 |
 | 两个开关 | `engine.stagePrompt`、`recordTurn`、`control`，`storage.queue` | 四种开关组合。关闭检测不保存记录。关闭推荐继续计数但不排队，核对答复晚于关闭推荐时也不排队。关闭会取消待推荐，重开需要新的符合条件工作。一个开关保留另一个偏好。 |
+| 限时暂停 | `config.pauseEndsAt`、`detectionActive`、`recommendationsActive`，`engine.control` 的 `pause_*` | 时长和“明天”“下周一”换算成结束时间，没说时长暂停到明天。暂停推荐照常记录但不排队，暂停检测不记录；到点自动恢复。开启推荐结束暂停，明确关闭不会自己恢复。暂停短语按控制处理，不记成工作。 |
 | 档位持久化 | `engine.control` 的 `set_recommendation_pace` | 每档命令返回 ok，磁盘及新 config store 一致，新 engine 读取最后的 cautious。 |
 | Workflow 反馈 | `engine.control`，`storage.relevantWorkflowIds`、`applyFeedbackOnce` | 五种反馈命令拒绝缺失、不存在、跨 task 和歧义引用，数据库保持不变。绑定引用可冷却、覆盖、重开、拒绝和失效。重开保留冷却，明确拒绝优先于覆盖或重开，失效取消已领取推荐并保留记录。 |
 
@@ -72,6 +73,8 @@ stateDiagram-v2
 | `M_RECOMMENDATION_OFF` 去掉 queue 的 enabled 检查 | 推荐关闭后才答复的核对仍然排队，触发 `COUNT_SWITCHES`。 |
 | `M_PACE_NOT_PERSISTED` 忽略命令中的档位 | 返回和磁盘仍是原档位，触发 `COUNT_PACE_CONTROL`。 |
 | `M_REOPEN_DROPS_COOLDOWN` 在重开覆盖状态时清空冷却 | 仍有效的冷却丢失，触发 `COUNT_FEEDBACK`。 |
+| `M_PAUSE_IGNORED` 推荐开关不看暂停 | 暂停期间仍排队推荐，触发 `COUNT_PAUSE`。 |
+| `M_PAUSE_FOREVER` 暂停不会到点结束 | 结束时间之后检测仍不恢复，触发 `COUNT_PAUSE`。 |
 
 上述错误只存在于隔离编译副本。它们验证检查能发现对应回归，不表示当前产品存在这些缺陷。生产代码和业务断言保持原样，结束时再次核对源码及断言文件指纹。
 
@@ -102,3 +105,7 @@ distinct episode、distinct task、AND 门槛、时间窗口、scope 和推荐�
 ## 0.2.0 版本号（2026-12-01）
 
 发布 0.2.0 时 `package-lock.json` 只改了根包版本，依赖不变。只更新了它的指纹，计数规则和反例不变。
+
+## 限时暂停的源码同步
+
+以 `75350ac` 为基准核对限时暂停。检测和推荐的放行条件改为“开关开启且不在暂停期”，开关含义、计数、门槛和档位不变。新增限时暂停规则和两个指定源码错误，原有八个错误的锚点不变。

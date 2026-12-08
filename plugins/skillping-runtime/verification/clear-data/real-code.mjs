@@ -106,6 +106,7 @@ async function authorization() {
 async function retention() {
   const data = await fixture({ settings: true });
   try {
+    await data.config.updateConfig(current => ({ ...current, detection_paused_until: NOW + 3_600_000, recommendation_paused_until: NOW + 3_600_000 }));
     const before = retained(data.config.readConfig());
     for (const name of ["import-progress.json", "diagnostics.log", "diagnostics.log.1"]) await writeFile(path.join(data.root, name), "old-evidence");
     await mkdir(path.join(data.root, "history-worker-fixture"));
@@ -114,8 +115,9 @@ async function retention() {
     const result = await clear(data);
     const config = await data.config.refreshConfig();
     const remaining = (await readdir(data.root)).filter(name => /^(scout\.sqlite|key\.dpapi|history-worker-|import-progress\.json|diagnostics\.log)/u.test(name));
-    invariant("SETTINGS_RETAINED", result.status === "ok" && JSON.stringify(retained(config)) === JSON.stringify(before),
-      { status: result.status, settingsEqual: JSON.stringify(retained(config)) === JSON.stringify(before) });
+    const pauseEnded = config.detection_paused_until === null && config.recommendation_paused_until === null;
+    invariant("SETTINGS_RETAINED", result.status === "ok" && JSON.stringify(retained(config)) === JSON.stringify(before) && pauseEnded,
+      { status: result.status, settingsEqual: JSON.stringify(retained(config)) === JSON.stringify(before), pauseEnded });
     invariant("NO_STALE_WRITE", config.data_generation === 1 && config.clear_pending === false && remaining.length === 0,
       { case: "success-postconditions", generation: config.data_generation, pending: config.clear_pending, remaining });
   } finally { await releaseIdleStorage(data.engine); }

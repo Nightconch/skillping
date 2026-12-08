@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 
 const runtime = path.resolve(import.meta.dirname, "..");
 const dist = process.env.SKILLPING_COUNTING_DIST ?? path.join(runtime, "dist");
-const { openConfigStore, RECOMMENDATION_PACES } = await import(pathToFileURL(path.join(dist, "config.js")));
+const { openConfigStore, RECOMMENDATION_PACES, pauseEndsAt, describeTime } = await import(pathToFileURL(path.join(dist, "config.js")));
 const { openStorage, meetsThreshold } = await import(pathToFileURL(path.join(dist, "storage.js")));
 const { createScoutEngine, releaseIdleStorage, waitForBackgroundWork } = await import(pathToFileURL(path.join(dist, "engine.js")));
 const NOW = 1_792_454_400_000;
@@ -321,6 +321,100 @@ test("switch commands preserve counts and require new eligible work after reopen
   await data.stage("task-a", "fresh-detection-work");
   await data.recordTurn("task-a", "fresh-detection-work");
   assert.equal(data.pending(), 1, "COUNT_REOPEN: new eligible work queues after detection reopening");
+});
+
+const HOUR = 60 * 60 * 1000;
+const localMidnight = (at, days) => { const d = new Date(at); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime(); };
+// Moving the clock into a new day would start the daily regroup; mark that day as attempted too.
+const advanceTo = (data, at) => {
+  data.setNow(at);
+  const day = new Date(at); const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+  data.db.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('regroup_attempt_day',?)").run(key);
+};
+
+test("pause lengths map to an end time, and a pause without a length lasts until tomorrow", () => {
+  assert.equal(pauseEndsAt({ hours: 12 }, NOW), NOW + 12 * HOUR, "COUNT_PAUSE: 半天 is twelve hours");
+  assert.equal(pauseEndsAt({ hours: 1 }, NOW), NOW + HOUR, "COUNT_PAUSE: an hour");
+  assert.equal(pauseEndsAt({}, NOW), localMidnight(NOW, 1), "COUNT_PAUSE: no length pauses until local midnight tomorrow");
+  assert.equal(pauseEndsAt({ until: "tomorrow" }, NOW), localMidnight(NOW, 1), "COUNT_PAUSE: until tomorrow");
+  for (let offset = 0; offset < 7; offset++) {
+    const at = NOW + offset * 24 * HOUR, end = new Date(pauseEndsAt({ until: "next_week" }, at));
+    assert.equal(end.getDay(), 1, "COUNT_PAUSE: this week ends at next Monday");
+    assert.equal(end.getTime(), localMidnight(end.getTime(), 0), "COUNT_PAUSE: next Monday at midnight");
+    assert.ok(end.getTime() > at && end.getTime() <= localMidnight(at, 7), "COUNT_PAUSE: within the coming week");
+  }
+  const later = new Date(NOW); later.setHours(18, 30, 0, 0);
+  assert.equal(describeTime(later.getTime(), later.getTime() - HOUR), "今天 18:30", "COUNT_PAUSE: same day reads 今天");
+  assert.equal(describeTime(localMidnight(NOW, 1), NOW), "明天 00:00", "COUNT_PAUSE: next day reads 明天");
+  const far = new Date(localMidnight(NOW, 5));
+  assert.equal(describeTime(far.getTime(), NOW), `${far.getMonth() + 1}月${far.getDate()}日 00:00`, "COUNT_PAUSE: later days show the date");
+});
+
+test("pause phrases are controls, not recorded work, and pause commands reject two lengths", async t => {
+  const data = await engineFixture(t);
+  for (const [i, prompt] of ["推荐提醒先关半天", "先暂停一下推荐提示", "SkillPing 推荐暂停到明天", "这周别提醒", "pause recommendations for an hour"].entries()) {
+    assert.equal((await data.stage("phrase-task", `phrase-${i}`, prompt)).hookSpecificOutput, undefined, `COUNT_PAUSE: "${prompt}" is a control request`);
+  }
+  assert.ok((await data.stage("phrase-task", "phrase-work")).hookSpecificOutput, "COUNT_PAUSE: ordinary work is still staged");
+  assert.equal((await data.engine.control({ command: "pause_recommendations", hours: 2, until: "tomorrow" })).status, "needs_context",
+    "COUNT_PAUSE: hours and until together are rejected");
+});
+
+test("a recommendation pause keeps counting, ends by itself, ends when turned on, and an explicit off stays off", async t => {
+  const data = await engineFixture(t);
+  const paused = await data.engine.control({ command: "pause_recommendations", hours: 12 });
+  const ends = describeTime(NOW + 12 * HOUR, NOW);
+  assert.equal(paused.status, "ok", "COUNT_PAUSE: pause succeeds");
+  assert.equal(paused.message, `暂停推荐到${ends}，到时自动恢复；期间照常记录，不会丢失。`, "COUNT_PAUSE: reply names the resume time");
+  assert.equal(paused.summary.recommendation_enabled, true, "COUNT_PAUSE: a pause keeps the switch on");
+  assert.equal(paused.summary.recommendation_paused_until, ends, "COUNT_PAUSE: summary shows the resume time");
+  const status = await data.engine.control({ command: "status" });
+  assert.equal(status.message, `SkillPing 状态已读取。推荐暂停到${ends}，到时自动恢复。`, "COUNT_PAUSE: status says when the pause ends");
+  for (let i = 0; i < 3; i++) {
+    await data.stage(`pause-task-${i % 2}`, `pause-${i}`);
+    assert.equal((await data.recordTurn(`pause-task-${i % 2}`, `pause-${i}`)).status, "accepted", "COUNT_PAUSE: paused recommendations still record");
+    data.regroup();
+  }
+  assert.equal(Number(data.cardinalities().records), 3, "COUNT_PAUSE: records kept while paused");
+  assert.equal(data.pending(), 0, "COUNT_PAUSE: paused recommendations queue nothing");
+  assert.equal((await openConfigStore(data.root, data.now)).readConfig().recommendation_paused_until, NOW + 12 * HOUR, "COUNT_PAUSE: pause persists");
+
+  advanceTo(data, NOW + 12 * HOUR);
+  const resumed = await data.engine.control({ command: "status" });
+  assert.equal(resumed.summary.recommendation_paused_until, null, "COUNT_PAUSE: pause ends by itself at its time");
+  assert.equal(resumed.message, "SkillPing 状态已读取。", "COUNT_PAUSE: status no longer mentions a pause");
+  await data.stage("pause-task-0", "after-pause");
+  await data.recordTurn("pause-task-0", "after-pause");
+  assert.equal(data.pending(), 1, "COUNT_PAUSE: recommendations resume after the pause with the kept records");
+
+  const unspecified = await data.engine.control({ command: "pause_recommendations" });
+  assert.equal(unspecified.message, `没说暂停多久，先暂停推荐到${describeTime(localMidnight(data.now(), 1), data.now())}，到时自动恢复；期间照常记录，不会丢失。`,
+    "COUNT_PAUSE: no length pauses until tomorrow and says so");
+  assert.equal(data.pending(), 0, "COUNT_PAUSE: pausing cancels a waiting recommendation");
+  const on = await data.engine.control({ command: "enable_recommendations" });
+  assert.equal(on.summary.recommendation_paused_until, null, "COUNT_PAUSE: turning recommendations on ends the pause");
+  assert.equal((await openConfigStore(data.root, data.now)).readConfig().recommendation_paused_until, null, "COUNT_PAUSE: ended pause is stored");
+
+  await data.engine.control({ command: "disable_recommendations" });
+  advanceTo(data, data.now() + 10 * 24 * HOUR);
+  const off = await data.engine.control({ command: "status" });
+  assert.equal(off.summary.recommendation_enabled, false, "COUNT_PAUSE: explicit off stays off");
+  assert.equal(off.summary.recommendation_paused_until, null, "COUNT_PAUSE: explicit off is not a pause");
+  assert.match((await data.engine.control({ command: "pause_recommendations", hours: 2 })).message, /^推荐已是关闭状态/u,
+    "COUNT_PAUSE: pausing a switched-off feature leaves it off");
+});
+
+test("a detection pause stops recording until it ends", async t => {
+  const data = await engineFixture(t);
+  await data.stage("detect-task", "before-pause");
+  const paused = await data.engine.control({ command: "pause_detection", hours: 1 });
+  assert.equal(paused.message, `暂停检测到${describeTime(NOW + HOUR, NOW)}，期间不记录新工作，也不推荐；到时自动恢复。`, "COUNT_PAUSE: detection pause reply");
+  assert.equal(paused.summary.detection_enabled, true, "COUNT_PAUSE: detection switch stays on");
+  assert.equal((await data.recordTurn("detect-task", "before-pause")).status, "ignored", "COUNT_PAUSE: detection pause discards staged work");
+  assert.equal((await data.stage("detect-task", "during-pause")).hookSpecificOutput, undefined, "COUNT_PAUSE: paused detection stages nothing");
+  advanceTo(data, NOW + HOUR);
+  assert.ok((await data.stage("detect-task", "after-pause")).hookSpecificOutput, "COUNT_PAUSE: detection resumes by itself");
+  assert.equal((await data.recordTurn("detect-task", "after-pause")).status, "accepted", "COUNT_PAUSE: records again after the pause");
 });
 
 test("pace commands persist all three behaviors for a fresh engine", async t => {

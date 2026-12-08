@@ -47,7 +47,7 @@ stateDiagram-v2
 | AUTHORIZATION | 删除必须由新鲜、当前且属于同一会话的确认授权；旧快照不能授权新的清空。 | engine.control 的 request_clear、confirm_clear；config.clearData 的两次快照检查。Request、Confirm、StaleSnapshot、DeleteFile。 |
 | NO_STALE_WRITE | 成功清空后，捕获旧代次的受保护回调不能重新写入旧数据库证据。 | config.withDataAccess；engine.withDataGeneration、syncStorageGeneration、track。CaptureCallback、CheckCallback、WriteCallback、Return。 |
 | FAILURE_SAFE | 清理失败不能报告成功；已有删除但尚未发布新代次时，持久暂停必须保持；暂停期间回调不能进入写入阶段。 | engine.control 的错误返回；config.clearData、atomicJsonWrite。Fail、CleanupAfterError、Return、partialDeletion 观察变量及 CheckCallback。 |
-| SETTINGS_RETAINED | 清空保留检测和推荐开关、档位、介绍偏好及模型连接设置，包括 API Key。 | config.clearData 最终配置更新；PublishFinal。真实代码检查比较完整连接配置，报告只记录是否相等。 |
+| SETTINGS_RETAINED | 清空保留检测和推荐开关、档位、介绍偏好及模型连接设置，包括 API Key；限时暂停随清空结束。 | config.clearData 最终配置更新；PublishFinal。真实代码检查比较完整连接配置，报告只记录是否相等。 |
 
 源码在 [config.ts](../../src/config.ts)、[engine.ts](../../src/engine.ts)、[storage.ts](../../src/storage.ts) 和 [domain.ts](../../src/domain.ts)。报告用唯一代码片段计算当前行号，并记录验证过的 SHA-256。文件指纹是变更提醒，不表示整份文件均已证明。
 
@@ -115,3 +115,7 @@ SQLite 共享及独占锁、同步事务和成功 rename 的可见性按平台�
 ## 0.2.0 版本号（2026-12-01）
 
 发布 0.2.0 时 `package-lock.json` 只改了根包的 `version` 字段，依赖和解析结果没有变化，产品源码指纹不变。确认旧映射报 `SOURCE_MAPPING_STALE` 后只更新了 lockfile 指纹，模型、场景和四条性质不变。
+
+## 限时暂停的源码同步
+
+以 `75350ac` 为基准核对限时暂停。清空的最终配置发布同时把两个暂停时间设为空，其余保留字段不变；保留场景先设置暂停，再要求清空后暂停结束。检测放行条件多了暂停判断，确认授权、代次门禁、逐文件删除和四个指定错误不变。

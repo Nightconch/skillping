@@ -1,6 +1,6 @@
 import type { spawn } from "node:child_process";
 import { z } from "zod";
-import { recommendationPaceSchema, type RecommendationPace } from "./config.js";
+import { pauseLengthSchema, recommendationPaceSchema, type RecommendationPace } from "./config.js";
 import { workSummarySchema } from "./grouping.js";
 
 export type StagePromptInput = {
@@ -84,6 +84,7 @@ const switchControlSchema = z.discriminatedUnion("command", [
   z.strictObject({ command: z.literal("disable_detection") }),
   z.strictObject({ command: z.literal("enable_recommendations") }),
   z.strictObject({ command: z.literal("disable_recommendations") }),
+  z.strictObject({ command: z.enum(["pause_detection", "pause_recommendations"]), ...pauseLengthSchema }),
   z.strictObject({ command: z.literal("retry_unverified_dispatch"), dispatch_id: z.number().int().positive() }),
   z.strictObject({ command: z.literal("import_history"), confirmed: z.boolean() }),
   z.strictObject({ command: z.literal("request_clear"), session_id: z.string().trim().min(1) }),
@@ -101,6 +102,9 @@ export const controlSchema = switchControlSchema.superRefine((value, context) =>
   if ("workflow_id" in value && value.workflow_id !== undefined && value.dispatch_id !== undefined) {
     context.addIssue({ code: "custom", message: "provide at most one Workflow reference" });
   }
+  if ("hours" in value && value.hours !== undefined && value.until !== undefined) {
+    context.addIssue({ code: "custom", message: "provide hours or until, not both" });
+  }
 });
 
 export type ControlInput = z.infer<typeof controlSchema>;
@@ -108,6 +112,9 @@ export type ControlInput = z.infer<typeof controlSchema>;
 export type ScoutStatus = {
   detection_enabled: boolean;
   recommendation_enabled: boolean;
+  /** Local resume time while a timed pause is active, otherwise null. */
+  detection_paused_until: string | null;
+  recommendation_paused_until: string | null;
   recommendation_pace: RecommendationPace;
   health: { state: "healthy" | "degraded"; codes: import("./config.js").DiagnosticCode[] };
   import_state: "idle" | "running" | "paused" | "completed" | "unavailable";
