@@ -36714,6 +36714,8 @@ var configSchema = external_exports.object({
   schema_version: external_exports.literal(1),
   detection_enabled: external_exports.boolean(),
   recommendation_enabled: external_exports.boolean(),
+  detection_paused_until: external_exports.number().int().nonnegative().nullable().default(null),
+  recommendation_paused_until: external_exports.number().int().nonnegative().nullable().default(null),
   recommendation_pace: recommendationPaceSchema.default("balanced"),
   decision_model: decisionModelConfigSchema.default(() => decisionModelConfigSchema.parse({})),
   intro_seen: external_exports.boolean(),
@@ -36731,10 +36733,34 @@ var importProgressSchema = external_exports.strictObject({
   source_id: external_exports.string().nullable(),
   completed_batch: external_exports.number().int().nonnegative()
 });
+var paused = (until, now) => until !== null && until > now;
+var detectionActive = (config2, now) => config2.detection_enabled && !paused(config2.detection_paused_until, now);
+var recommendationsActive = (config2, now) => detectionActive(config2, now) && config2.recommendation_enabled && !paused(config2.recommendation_paused_until, now);
+var pauseLengthSchema = {
+  hours: external_exports.number().int().min(1).max(24 * 30).optional().describe("Pause length in hours: \u534A\u5929 = 12, \u4E00\u5929 = 24."),
+  until: external_exports.enum(["tomorrow", "next_week"]).optional().describe("Pause until local midnight tomorrow or next Monday.")
+};
+function pauseEndsAt(length, now) {
+  if (length.hours !== void 0)
+    return now + length.hours * 60 * 60 * 1e3;
+  const end = new Date(now);
+  end.setHours(0, 0, 0, 0);
+  end.setDate(end.getDate() + (length.until === "next_week" ? 7 - (end.getDay() + 6) % 7 : 1));
+  return end.getTime();
+}
+function describeTime(at, now) {
+  const startOfDay = (value) => new Date(value).setHours(0, 0, 0, 0);
+  const end = new Date(at);
+  const days = Math.round((startOfDay(at) - startOfDay(now)) / (24 * 60 * 60 * 1e3));
+  const day = days === 0 ? "\u4ECA\u5929" : days === 1 ? "\u660E\u5929" : `${end.getMonth() + 1}\u6708${end.getDate()}\u65E5`;
+  return `${day} ${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+}
 var defaultConfig = () => ({
   schema_version: 1,
   detection_enabled: true,
   recommendation_enabled: true,
+  detection_paused_until: null,
+  recommendation_paused_until: null,
   recommendation_pace: "balanced",
   decision_model: decisionModelConfigSchema.parse({}),
   intro_seen: false,
@@ -36864,7 +36890,7 @@ async function openConfigStore(dataDir, now) {
   const updateConfigNow = async (mutator) => {
     await refreshConfigNow();
     const next = configSchema.parse(mutator(readConfig()));
-    next.decision_revision = config2.decision_revision + Number(next.detection_enabled !== config2.detection_enabled || JSON.stringify(next.decision_model) !== JSON.stringify(config2.decision_model));
+    next.decision_revision = config2.decision_revision + Number(next.detection_enabled !== config2.detection_enabled || next.detection_paused_until !== config2.detection_paused_until || JSON.stringify(next.decision_model) !== JSON.stringify(config2.decision_model));
     if (isDeepStrictEqual(next, config2))
       return readConfig();
     try {
@@ -37116,6 +37142,8 @@ async function openConfigStore(dataDir, now) {
           ...current,
           clear_pending: false,
           data_generation: current.data_generation + 1,
+          detection_paused_until: null,
+          recommendation_paused_until: null,
           next_cleanup_at: null,
           health: defaultConfig().health
         };
@@ -37993,6 +38021,7 @@ var switchControlSchema = external_exports.discriminatedUnion("command", [
   external_exports.strictObject({ command: external_exports.literal("disable_detection") }),
   external_exports.strictObject({ command: external_exports.literal("enable_recommendations") }),
   external_exports.strictObject({ command: external_exports.literal("disable_recommendations") }),
+  external_exports.strictObject({ command: external_exports.enum(["pause_detection", "pause_recommendations"]), ...pauseLengthSchema }),
   external_exports.strictObject({ command: external_exports.literal("retry_unverified_dispatch"), dispatch_id: external_exports.number().int().positive() }),
   external_exports.strictObject({ command: external_exports.literal("import_history"), confirmed: external_exports.boolean() }),
   external_exports.strictObject({ command: external_exports.literal("request_clear"), session_id: external_exports.string().trim().min(1) }),
@@ -38008,6 +38037,9 @@ var switchControlSchema = external_exports.discriminatedUnion("command", [
 var controlSchema = switchControlSchema.superRefine((value, context) => {
   if ("workflow_id" in value && value.workflow_id !== void 0 && value.dispatch_id !== void 0) {
     context.addIssue({ code: "custom", message: "provide at most one Workflow reference" });
+  }
+  if ("hours" in value && value.hours !== void 0 && value.until !== void 0) {
+    context.addIssue({ code: "custom", message: "provide hours or until, not both" });
   }
 });
 
@@ -38934,6 +38966,7 @@ var keyFor = (sessionId, turnId) => `${sessionId}\0${turnId}`;
 var hookIdentifiers = (input2) => `session_id=${JSON.stringify(input2.session_id)} turn_id=${JSON.stringify(input2.turn_id)}`;
 var isNonBlank = (value) => typeof value === "string" && value.trim().length > 0;
 var isStandaloneUnnamedControl = (text2) => /^(?:pause|resume)\s+recommendations?(?:\s*(?:[,;，；]\s*)?(?:(?:but\s+)?keep(?:ing)?\s+detection(?:\s+(?:enabled|on))?|但继续保持\s*detection))?\s*[.!。]?$/iu.test(text2);
+var isTimedPause = (text2) => text2.length <= 24 && /(?:推荐|提醒|提示|检测|scout).*(?:先关|暂停|先停|停用|关掉)|(?:先关|暂停|先停|别提醒|关掉).*(?:推荐|提醒|提示|检测|scout)|^这周别提醒/iu.test(text2) || /^(?:pause|mute|snooze)\s+(?:scout\s+)?(?:recommendations?|detection|reminders?)\s+(?:for|until)\b/iu.test(text2);
 var isShortOneTurnOptOut = (text2) => /^(?:(?:skip|ignore|exclude|(?:do\s+not|don't)\s+(?:use|record|analy[sz]e|track))\s+(?:this(?:\s+current)?|the\s+current)\s+(?:request|turn|task|prompt|time)(?:\s+(?:from|for|in|with)\s+(?:the\s+)?(?:scout\s+)?(?:observations?|tracking|detection|recommendations?|log))?|keep\s+(?:this(?:\s+current)?|the\s+current)\s+(?:request|turn|task|prompt)\s+out(?:\s+of\s+(?:scout\s+)?(?:observations?|tracking|detection|recommendations?))?)\s*[.!。]?$/iu.test(text2);
 var isControlPrompt = (prompt) => {
   if (/\$skillping\b/iu.test(prompt))
@@ -38976,6 +39009,8 @@ var isControlPrompt = (prompt) => {
   ])).has(compact))
     return true;
   if (isStandaloneUnnamedControl(text2))
+    return true;
+  if (isTimedPause(text2))
     return true;
   return /^(?:(?:enable|disable|pause|resume|mute|unmute|open|close)\s+scout(?:\s+(?:detection|recommendations?|tracking))?|turn\s+scout(?:\s+(?:detection|recommendations?|tracking))?\s+(?:on|off)|(?:重新)?(?:开启|关闭|暂停|恢复)\s*scout\s*(?:检测|推荐|记录|分析|功能)?)\s*[.!。]?$/iu.test(text2);
 };
@@ -39021,11 +39056,11 @@ async function createScoutEngine(deps) {
   };
   const detectionEnabled = async () => {
     const config2 = await latestConfig();
-    return config2?.detection_enabled === true && config2.clear_pending !== true && !operations.blocked;
+    return config2 !== void 0 && detectionActive(config2, deps.now()) && config2.clear_pending !== true && !operations.blocked;
   };
   const dispatchEnabled = async () => {
     const config2 = await latestConfig();
-    return config2?.detection_enabled === true && config2.recommendation_enabled === true && config2.clear_pending !== true && !operations.blocked;
+    return config2 !== void 0 && recommendationsActive(config2, deps.now()) && config2.clear_pending !== true && !operations.blocked;
   };
   const staged = /* @__PURE__ */ new Map();
   const turnReceipts = /* @__PURE__ */ new Map();
@@ -39034,8 +39069,8 @@ async function createScoutEngine(deps) {
   let storageOpening;
   let dataGeneration = configStore.readConfig().data_generation;
   const controlsFromConfig = (config2, key, current) => {
-    const eligible = config2?.detection_enabled === true && config2.clear_pending !== true && config2.data_generation === dataGeneration && !operations.blocked && staged.get(key) === current && !skippedTurns.has(key) && !current.decisionController.signal.aborted && deps.now() - current.occurredAt < STAGING_TTL_MS;
-    return { detectionEnabled: eligible, recommendationEnabled: eligible && config2?.recommendation_enabled === true };
+    const eligible = config2 !== void 0 && detectionActive(config2, deps.now()) && config2.clear_pending !== true && config2.data_generation === dataGeneration && !operations.blocked && staged.get(key) === current && !skippedTurns.has(key) && !current.decisionController.signal.aborted && deps.now() - current.occurredAt < STAGING_TTL_MS;
+    return { detectionEnabled: eligible, recommendationEnabled: eligible && recommendationsActive(config2, deps.now()) };
   };
   const turnControls = async (key, current) => controlsFromConfig(await latestConfig(), key, current);
   const turnEligible = async (key, current) => (await turnControls(key, current)).detectionEnabled;
@@ -39192,12 +39227,19 @@ async function createScoutEngine(deps) {
     return {
       detection_enabled: config2.detection_enabled,
       recommendation_enabled: config2.recommendation_enabled,
+      detection_paused_until: pausedUntil(config2.detection_enabled, config2.detection_paused_until),
+      recommendation_paused_until: pausedUntil(config2.recommendation_enabled, config2.recommendation_paused_until),
       recommendation_pace: config2.recommendation_pace,
       health: { state: config2.health.state, codes: [...new Set(Object.values(config2.health.codes))].sort() },
       import_state: importState,
       counts
     };
   };
+  const pausedUntil = (enabled, until) => enabled && until !== null && until > deps.now() ? describeTime(until, deps.now()) : null;
+  const pauseNote = (summary) => [
+    summary.detection_paused_until ? `\u68C0\u6D4B\u6682\u505C\u5230${summary.detection_paused_until}` : "",
+    summary.recommendation_paused_until ? `\u63A8\u8350\u6682\u505C\u5230${summary.recommendation_paused_until}` : ""
+  ].filter(Boolean).map((note) => `${note}\uFF0C\u5230\u65F6\u81EA\u52A8\u6062\u590D\u3002`).join("");
   const cancelOpenDispatches = async () => {
     const databaseExists = storage !== void 0 || await access(path4.join(deps.dataDir, "scout.sqlite")).then(() => true, () => false);
     if (databaseExists)
@@ -39212,6 +39254,12 @@ async function createScoutEngine(deps) {
       message: persistedDisabled ? `${label}\u5DF2\u5173\u95ED\uFF0C\u4F46\u65E7 Dispatch \u6E05\u7406\u6682\u4E0D\u53EF\u7528\uFF1B\u91CD\u65B0\u5F00\u542F\u524D\u4F1A\u518D\u6B21\u6E05\u7406\u3002` : `${label}\u4ECD\u4E3A\u5173\u95ED\uFF1B\u65E7 Dispatch \u6E05\u7406\u6682\u4E0D\u53EF\u7528\uFF0C\u672A\u91CD\u65B0\u5F00\u542F\u3002`,
       summary: await status()
     };
+  };
+  const stopDetectionWork = () => {
+    for (const key of [...staged.keys()])
+      discard(key);
+    turnReceipts.clear();
+    regroupController?.abort();
   };
   const control = async (input2) => {
     const parsed = controlSchema.safeParse(input2);
@@ -39244,7 +39292,7 @@ async function createScoutEngine(deps) {
         status: "confirmation_required",
         confirmation_token: confirmation.token,
         expires_at: confirmation.expiresAt,
-        message: "\u5C06\u6E05\u7A7A SkillPing \u5168\u90E8\u8BC1\u636E\u3001\u51B7\u5374\u3001\u9759\u9ED8\u3001\u5BFC\u5165\u8FDB\u5EA6\u3001\u8BCA\u65AD\u53CA\u672C\u673A\u6570\u636E\u5BC6\u94A5\u3002\u4FDD\u7559\u68C0\u6D4B\u548C\u63A8\u8350\u5F00\u5173\u3001\u63A8\u8350\u6863\u4F4D\u3001\u9996\u6B21\u4ECB\u7ECD\u504F\u597D\u3001\u6A21\u578B\u8FDE\u63A5\u8BBE\u7F6E\uFF08\u542B API Key\uFF09\u53CA\u65E0\u4E1A\u52A1\u5185\u5BB9\u7684\u534F\u8C03\u6587\u4EF6\u3002\u5E94\u7528\u65E0\u6CD5\u6062\u590D\u3002\u8BF7\u5728\u5F53\u524D\u63A7\u5236\u6D41\u7A0B\u4E2D\u660E\u786E\u56DE\u590D\u2018\u786E\u8BA4\u6E05\u7A7A\u2019\u3002"
+        message: "\u5C06\u6E05\u7A7A SkillPing \u5168\u90E8\u8BC1\u636E\u3001\u51B7\u5374\u3001\u9759\u9ED8\u3001\u5BFC\u5165\u8FDB\u5EA6\u3001\u8BCA\u65AD\u53CA\u672C\u673A\u6570\u636E\u5BC6\u94A5\u3002\u4FDD\u7559\u68C0\u6D4B\u548C\u63A8\u8350\u5F00\u5173\u3001\u63A8\u8350\u6863\u4F4D\u3001\u9996\u6B21\u4ECB\u7ECD\u504F\u597D\u3001\u6A21\u578B\u8FDE\u63A5\u8BBE\u7F6E\uFF08\u542B API Key\uFF09\u53CA\u65E0\u4E1A\u52A1\u5185\u5BB9\u7684\u534F\u8C03\u6587\u4EF6\uFF1B\u9650\u65F6\u6682\u505C\u968F\u4E4B\u7ED3\u675F\u3002\u5E94\u7528\u65E0\u6CD5\u6062\u590D\u3002\u8BF7\u5728\u5F53\u524D\u63A7\u5236\u6D41\u7A0B\u4E2D\u660E\u786E\u56DE\u590D\u2018\u786E\u8BA4\u6E05\u7A7A\u2019\u3002"
       };
     }
     if (input2.command === "confirm_clear") {
@@ -39295,7 +39343,8 @@ async function createScoutEngine(deps) {
           return { status: "unavailable", code, message: "\u9996\u6B21\u4ECB\u7ECD\u504F\u597D\u65E0\u6CD5\u4FDD\u5B58\uFF1B\u73B0\u6709\u914D\u7F6E\u5DF2\u4FDD\u7559\u3002", summary: await status() };
         }
       }
-      return { status: "ok", message: "SkillPing \u72B6\u6001\u5DF2\u8BFB\u53D6\u3002", summary: await status(), ...onboarding ? { onboarding } : {} };
+      const summary = await status();
+      return { status: "ok", message: `SkillPing \u72B6\u6001\u5DF2\u8BFB\u53D6\u3002${pauseNote(summary)}`, summary, ...onboarding ? { onboarding } : {} };
     }
     if (input2.command === "set_recommendation_pace") {
       const pace = input2.pace;
@@ -39445,6 +39494,37 @@ async function createScoutEngine(deps) {
         return { status: "unavailable", code: error62 instanceof StorageError ? error62.code : "DB_UNAVAILABLE", message: "\u53CD\u9988\u672A\u5E94\u7528\uFF1B\u73B0\u6709\u8BB0\u5F55\u5DF2\u4FDD\u7559\u3002" };
       }
     }
+    if (input2.command === "pause_detection" || input2.command === "pause_recommendations") {
+      const field2 = input2.command === "pause_detection" ? "detection" : "recommendation";
+      const label = field2 === "detection" ? "\u68C0\u6D4B" : "\u63A8\u8350";
+      const until = pauseEndsAt(input2, deps.now());
+      const current = await latestConfig() ?? configStore.readConfig();
+      if (!current[`${field2}_enabled`])
+        return { status: "ok", message: `${label}\u5DF2\u662F\u5173\u95ED\u72B6\u6001\uFF0C\u672A\u8BBE\u7F6E\u6682\u505C\uFF1B\u9700\u8981\u65F6\u53EF\u4EE5\u5F00\u542F${label}\u3002`, summary: await status() };
+      try {
+        await configStore.updateConfig((config2) => ({ ...config2, [`${field2}_paused_until`]: until }));
+      } catch (error62) {
+        const code = error62 instanceof Error && error62.message === "CONFIG_INVALID" ? "CONFIG_INVALID" : "CONFIG_WRITE_FAILED";
+        return { status: "unavailable", code, message: "\u6682\u505C\u672A\u8BBE\u7F6E\uFF1B\u73B0\u6709\u914D\u7F6E\u5DF2\u4FDD\u7559\u3002" };
+      }
+      if (field2 === "detection")
+        stopDetectionWork();
+      const ends = describeTime(until, deps.now());
+      const unset = input2.hours === void 0 && input2.until === void 0 ? "\u6CA1\u8BF4\u6682\u505C\u591A\u4E45\uFF0C\u5148" : "";
+      const message2 = field2 === "detection" ? `${unset}\u6682\u505C\u68C0\u6D4B\u5230${ends}\uFF0C\u671F\u95F4\u4E0D\u8BB0\u5F55\u65B0\u5DE5\u4F5C\uFF0C\u4E5F\u4E0D\u63A8\u8350\uFF1B\u5230\u65F6\u81EA\u52A8\u6062\u590D\u3002` : `${unset}\u6682\u505C\u63A8\u8350\u5230${ends}\uFF0C\u5230\u65F6\u81EA\u52A8\u6062\u590D\uFF1B\u671F\u95F4\u7167\u5E38\u8BB0\u5F55\uFF0C\u4E0D\u4F1A\u4E22\u5931\u3002`;
+      try {
+        await cancelOpenDispatches();
+      } catch (error62) {
+        await recordFailure(error62);
+        return {
+          status: "unavailable",
+          code: error62 instanceof StorageError ? error62.code : "DB_UNAVAILABLE",
+          message: `${message2}\u4F46\u65E7\u63A8\u8350\u6682\u65F6\u6CA1\u80FD\u6E05\u7406\u3002`,
+          summary: await status()
+        };
+      }
+      return { status: "ok", message: message2, summary: await status() };
+    }
     const changes = {
       enable_detection: ["detection_enabled", true, "\u68C0\u6D4B\u5DF2\u5F00\u542F\u3002"],
       disable_detection: ["detection_enabled", false, "\u68C0\u6D4B\u5DF2\u5173\u95ED\u3002"],
@@ -39461,18 +39541,15 @@ async function createScoutEngine(deps) {
       }
     }
     try {
-      await configStore.updateConfig((config2) => ({ ...config2, [field]: value }));
+      const pause = field === "detection_enabled" ? "detection_paused_until" : "recommendation_paused_until";
+      await configStore.updateConfig((config2) => ({ ...config2, [field]: value, [pause]: null }));
     } catch (error62) {
       const code = error62 instanceof Error && error62.message === "CONFIG_INVALID" ? "CONFIG_INVALID" : "CONFIG_WRITE_FAILED";
       return { status: "unavailable", code, message: "\u8BBE\u7F6E\u672A\u66F4\u6539\uFF1B\u73B0\u6709\u914D\u7F6E\u5DF2\u4FDD\u7559\u3002" };
     }
     if (!value) {
-      if (field === "detection_enabled") {
-        for (const key of [...staged.keys()])
-          discard(key);
-        turnReceipts.clear();
-        regroupController?.abort();
-      }
+      if (field === "detection_enabled")
+        stopDetectionWork();
       try {
         await cancelOpenDispatches();
       } catch (error62) {
@@ -39483,7 +39560,7 @@ async function createScoutEngine(deps) {
   };
   const stageLocally = (input2, config2) => {
     discardExpired();
-    if (!isNonBlank(input2.session_id) || !isNonBlank(input2.turn_id) || !isNonBlank(input2.prompt) || !isNonBlank(input2.cwd) || !isNonBlank(input2.model) || config2?.detection_enabled !== true || config2.clear_pending === true || operations.blocked || input2.prompt.includes("scout_internal") || isControlPrompt(input2.prompt) || isOptOut(input2.prompt) || hasExplicitSkill(input2.prompt) || hasCredential(input2.prompt)) {
+    if (!isNonBlank(input2.session_id) || !isNonBlank(input2.turn_id) || !isNonBlank(input2.prompt) || !isNonBlank(input2.cwd) || !isNonBlank(input2.model) || config2 === void 0 || !detectionActive(config2, deps.now()) || config2.clear_pending === true || operations.blocked || input2.prompt.includes("scout_internal") || isControlPrompt(input2.prompt) || isOptOut(input2.prompt) || hasExplicitSkill(input2.prompt) || hasCredential(input2.prompt)) {
       return void 0;
     }
     const key = keyFor(input2.session_id, input2.turn_id);
@@ -39518,7 +39595,7 @@ async function createScoutEngine(deps) {
     const config2 = await latestConfig();
     if (signal.aborted)
       return {};
-    if (config2?.detection_enabled === true && config2.clear_pending !== true)
+    if (config2 !== void 0 && detectionActive(config2, deps.now()) && config2.clear_pending !== true)
       startRegroup(input2.model);
     const local = stageLocally(input2, config2);
     if (!local || !config2)
@@ -39586,7 +39663,7 @@ async function createScoutEngine(deps) {
           startWorker: (work) => withDataGeneration(generation, work),
           workerCancelled: async () => {
             const config2 = await latestConfig();
-            return config2 === void 0 || config2.clear_pending === true || config2.data_generation !== generation || config2.detection_enabled !== true;
+            return config2 === void 0 || config2.clear_pending === true || config2.data_generation !== generation || !detectionActive(config2, deps.now());
           }
         });
         const groups = sanitizeRegroup(answer, taken.input.records.map((record2) => record2.id), taken.input.cards.map((card) => card.id));
@@ -40031,7 +40108,7 @@ function createMcpServer(engine) {
     inputSchema: objectRootSchema(finishRecommendationSchema, false)
   }, async (input2) => toMcpResult(await handlers.finish_recommendation(input2)));
   server.registerTool("control", {
-    description: "SkillPing controls: send only fields for the chosen command. status, enable_detection, disable_detection, enable_recommendations and disable_recommendations take command only. help reads the current recommendation pace and conditions without changing settings. set_recommendation_pace requires pace=eager|balanced|cautious. import_history requires confirmed (boolean reflecting user consent). skip_turn requires session_id and turn_id from the current Hook. Workflow feedback requires session_id and optionally a positive integer workflow_id or dispatch_id, never both; the reference must belong to the current Task. Omit both to resolve its unique relevant Workflow; ask the user when needs_context is returned. retry_unverified_dispatch requires a positive integer dispatch_id. request_clear requires session_id and only asks for confirmation; confirm_clear requires that same session_id and the exact unexpired one-use confirmation_token after explicit user confirmation. Never invent identifiers or confirmation.",
+    description: "SkillPing controls: send only fields for the chosen command. status, enable_detection, disable_detection, enable_recommendations and disable_recommendations take command only. pause_detection and pause_recommendations take optional hours (1-720) or until=tomorrow|next_week, never both; with neither the pause lasts until tomorrow. disable_* is a permanent off switch only for plain off requests without time words. help reads the current recommendation pace and conditions without changing settings. set_recommendation_pace requires pace=eager|balanced|cautious. import_history requires confirmed (boolean reflecting user consent). skip_turn requires session_id and turn_id from the current Hook. Workflow feedback requires session_id and optionally a positive integer workflow_id or dispatch_id, never both; the reference must belong to the current Task. Omit both to resolve its unique relevant Workflow; ask the user when needs_context is returned. retry_unverified_dispatch requires a positive integer dispatch_id. request_clear requires session_id and only asks for confirmation; confirm_clear requires that same session_id and the exact unexpired one-use confirmation_token after explicit user confirmation. Never invent identifiers or confirmation.",
     inputSchema: objectRootSchema(controlSchema)
   }, async (input2) => toMcpResult(await handlers.control(controlSchema.parse(input2))));
   return server;
